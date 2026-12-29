@@ -1,18 +1,104 @@
+import * as path from "path";
 import * as vscode from "vscode";
-import { todo } from "../util/todo";
+import { GitError } from "../git/git";
+import { commit, isLeaf, leaves, simulate, target } from "../pick/engine";
+import type { Store } from "../state/store";
 import type { Row } from "../types";
+import { blobUri } from "./content";
 
 /**
- * Command handlers. Pick is the only index writer and always goes planPick → simulate → dialog → commit.
- * Dialogs: needs earlier work (Stage All / Apply Only This), conflicts (Stage as conflicts / Cancel).
- * Refusals name causes and safe next steps; never suggest discarding work.
+ * Command handlers. Pick is the only index writer and always goes leaves → simulate → (refusal) → one write.
+ * Refusals name their causes and a safe next step; nothing here ever suggests discarding work.
  */
-export function registerCommands(ctx: vscode.ExtensionContext): void {
-    // worktrack.pick, close, reopen, show, showClosed, hideClosed, openDiff, openFile
-    return todo("registerCommands");
+
+export interface App {
+    store: Store;
+    /** The window's worktree, once known. */
+    window(): string | undefined;
+    refresh(): void;
+    log(message: string): void;
 }
 
-export async function pick(row: Row): Promise<void> { return todo("pick"); }
-export async function close(row: Row): Promise<void> { return todo("close"); }
-export async function reopen(row: Row): Promise<void> { return todo("reopen"); }
-export async function show(row: Row): Promise<void> { return todo("show"); }
+// --- Utilities ---
+
+/** Every leaf id under a row, closed ones included. Why: Reopen must reach rows that the pick planner skips. */
+function allLeaves(row: Row): string[] {
+    return isLeaf(row) ? [row.id] : row.children.flatMap(allLeaves);
+}
+
+/**
+ * Add the picked row's name to the Source Control message box, once.
+ * Why: the spec puts the commit subject or row name there after a pick. Uses the built-in git extension's API.
+ */
+function addToMessage(worktree: string, name: string): void {
+    const api = vscode.extensions.getExtension<any>("vscode.git")?.exports?.getAPI?.(1);
+    const repo = api?.repositories?.find((r: any) => r.rootUri?.fsPath === worktree);
+    if (!repo) return;
+    const value: string = repo.inputBox.value;
+    if (!value.split("\n").includes(name)) repo.inputBox.value = value ? `${value}\n${name}` : name;
+}
+
+// --- Commands ---
+
+async function pick(app: App, row: Row): Promise<void> {
+    const window = app.window();
+    if (!window) return;
+    const ls = leaves(row, window, app.store.isClosed);
+    if (!ls.length) {
+        void vscode.window.showInformationMessage(`Nothing to pick in "${row.name}": every row in it is closed or already in this branch.`);
+        return;
+    }
+    try {
+        const t = await target(window);
+        const prepared = await simulate(t, ls.flatMap(l => l.changes), true);
+        if (prepared.outcome.kind === "conflicts") {
+            const files = prepared.outcome.files;
+            void vscode.window.showWarningMessage(`"${row.name}" conflicts with the staged content in ${files.length} file(s). Nothing was staged.`, {
+                modal: true,
+                detail: `${files.join("\n")}\n\nThe change may build on earlier work that is not staged yet. Pick the earlier rows first, or pick the group that holds them.`,
+            });
+            return;
+        }
+        if (prepared.writes.length) await commit(t, prepared);
+        else void vscode.window.showInformationMessage(`The index already holds "${row.name}".`);
+        await app.store.markStaged(window, ls.map(l => l.id));
+        addToMessage(window, row.name);
+    } catch (e) {
+        app.log(`pick ${row.id}: ${e instanceof Error ? e.message : String(e)}`);
+        const busy = e instanceof GitError && e.message.includes("index.lock");
+        void vscode.window.showErrorMessage(busy
+            ? "Another git process is using the index of this worktree. Nothing was staged; try again when it has finished."
+            : `"${row.name}" could not be staged, and the index was left unchanged. Details are in the Claude Worktrack output.`);
+    }
+    app.refresh();
+}
+
+async function openDiff(row: Row, preview: boolean): Promise<void> {
+    const c = row.changes[0]!;
+    const left = blobUri(row.worktree, c.before, c.path);
+    const right = c.disk ? vscode.Uri.file(c.disk) : blobUri(row.worktree, c.after, c.path);
+    await vscode.commands.executeCommand("vscode.diff", left, right, `${path.posix.basename(c.path)} (Claude Worktrack)`, { preview });
+}
+
+export function registerCommands(ctx: vscode.ExtensionContext, app: App): void {
+    const showClosed = async (on: boolean) => {
+        await app.store.setShowClosed(on);
+        await vscode.commands.executeCommand("setContext", "worktrack.showClosed", on);
+        app.refresh();
+    };
+    void vscode.commands.executeCommand("setContext", "worktrack.showClosed", app.store.showClosed);
+    const commands: Record<string, (...args: any[]) => unknown> = {
+        "worktrack.pick": (row: Row) => pick(app, row),
+        // Editing rows cannot be closed; a group closes the rows it holds now, later work is listed as usual.
+        "worktrack.close": async (row: Row) => { await app.store.close(allLeaves(row)); app.refresh(); },
+        "worktrack.reopen": async (row: Row) => { await app.store.reopen(allLeaves(row)); app.refresh(); },
+        "worktrack.show": (row: Row) => vscode.commands.executeCommand("vscode.openFolder", vscode.Uri.file(row.worktree), { forceNewWindow: true }),
+        "worktrack.showClosed": () => showClosed(true),
+        "worktrack.hideClosed": () => showClosed(false),
+        "worktrack.openDiff": (row: Row, preview?: boolean) => openDiff(row, preview === true),
+        "worktrack.openFile": (row: Row) => vscode.window.showTextDocument(vscode.Uri.file(path.join(row.worktree, row.changes[0]!.path)))
+            .then(undefined, () => vscode.window.showInformationMessage("The file does not exist on disk.")),
+        "worktrack.refresh": () => app.refresh(),
+    };
+    for (const [id, fn] of Object.entries(commands)) ctx.subscriptions.push(vscode.commands.registerCommand(id, fn));
+}

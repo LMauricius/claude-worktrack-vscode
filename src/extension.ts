@@ -1,13 +1,117 @@
+import * as path from "path";
 import * as vscode from "vscode";
+import { git, indexMatchesHead, listWorktrees, mainBranch, readTree } from "./git/git";
+import { rebuildSession } from "./model/rebuild";
+import { buildTimeline } from "./model/timeline";
+import { target } from "./pick/engine";
+import { busySessions, claudeHome, transcripts } from "./records/locate";
+import { Store } from "./state/store";
+import { registerCommands } from "./view/commands";
+import { BlobContent, SCHEME } from "./view/content";
+import { computeMarks, MarkDecorations } from "./view/marks";
+import { WorkTree } from "./view/tree";
 
 /**
- * Entry point. Wiring only, no logic:
- * 1. Find the repo and its worktrees.
- * 2. Create Store (workspaceState), WorkTree, MarkDecorations, BlobContent; register providers and commands.
- * 3. watchRepo → rescan records → rebuild → classify → simulate marks → WorkTree.update.
+ * Entry point: wiring and the refresh loop.
+ * Any watched change → debounce → one serialized rebuild: worktrees → records → timeline → marks → view.
  */
+
+/**
+ * Paths inside the git dir that matter: HEAD, each index, refs. Everything else there (objects, logs, locks) is noise,
+ * including the loose objects this extension writes itself, which would otherwise trigger refresh after refresh.
+ */
+const GIT_STATE = /^(?:worktrees[\\/][^\\/]+[\\/])?(?:index|HEAD)$|^refs[\\/]|^packed-refs$/;
+
 export function activate(ctx: vscode.ExtensionContext): void {
-    void ctx;
+    const out = vscode.window.createOutputChannel("Claude Worktrack");
+    const store = new Store(ctx.workspaceState);
+    const tree = new WorkTree(), marks = new MarkDecorations(), content = new BlobContent();
+    const view = vscode.window.createTreeView("worktrack.work", { treeDataProvider: tree });
+    ctx.subscriptions.push(out, view,
+        vscode.window.registerFileDecorationProvider(marks),
+        vscode.workspace.registerTextDocumentContentProvider(SCHEME, content));
+
+    let window: string | undefined, common = "";
+    const log = (m: string) => out.appendLine(`[${new Date().toISOString()}] ${m}`);
+
+    // --- Watchers: one per watched root, replaced when the worktree list changes ---
+
+    const watchers = new Map<string, vscode.Disposable>();
+    const watch = (roots: [string, string][]) => {
+        const want = new Set(roots.map(([dir, glob]) => `${dir}\0${glob}`));
+        for (const [k, w] of watchers) if (!want.has(k)) { w.dispose(); watchers.delete(k); }
+        for (const k of want) {
+            if (watchers.has(k)) continue;
+            const [dir, glob] = k.split("\0") as [string, string];
+            const w = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(vscode.Uri.file(dir), glob));
+            const on = (u: vscode.Uri) => {
+                const r = path.relative(common, u.fsPath);
+                if (r.startsWith(".." + path.sep) || path.isAbsolute(r) || GIT_STATE.test(r)) schedule();
+            };
+            w.onDidChange(on); w.onDidCreate(on); w.onDidDelete(on);
+            watchers.set(k, w);
+        }
+    };
+    ctx.subscriptions.push({ dispose: () => watchers.forEach(w => w.dispose()) });
+
+    // --- Refresh: serialized, so a burst of events runs at most one rebuild after the current one ---
+
+    async function rebuild(): Promise<void> {
+        const folder = vscode.workspace.workspaceFolders?.[0];
+        if (!folder) return;
+        const top = await git(folder.uri.fsPath, ["rev-parse", "--show-toplevel"], { ok: [0, 128] });
+        if (top.code) { view.message = "Open a folder inside a git repository."; return; }
+        const worktrees = (await listWorktrees(folder.uri.fsPath)).filter(w => !/^0+$/.test(w.head)); // unborn HEAD: nothing to measure
+        const me = worktrees.find(w => w.path === top.out.toString().trim());
+        if (!me) { view.message = "This worktree has no commit yet."; return; }
+        window = me.path;
+        common = path.resolve(me.path, (await git(me.path, ["rev-parse", "--git-common-dir"])).out.toString().trim());
+        // Transcript dirs are named after the mangled cwd (see records/locate); watch only this repository's.
+        const projects = path.join(claudeHome(), "projects");
+        watch([
+            ...worktrees.map(w => [w.path, "**"] as [string, string]),
+            ...worktrees.flatMap(w => { const m = w.path.replace(/[^A-Za-z0-9]/g, "-"); return [[projects, `${m}/**/*.jsonl`], [projects, `${m}-*/**/*.jsonl`]] as [string, string][]; }),
+            [common, "**"], [path.join(claudeHome(), "sessions"), "*.json"],
+        ]);
+
+        const cfg = vscode.workspace.getConfiguration("worktrack");
+        const [main, busy, files] = await Promise.all([mainBranch(me.path, cfg.get("mainBranch", "")), busySessions(), transcripts(worktrees.map(w => w.path))]);
+        const inside = (p: string | undefined) => !!p && worktrees.some(w => p === w.path || p.startsWith(w.path + path.sep));
+        const sessions = (await Promise.all(files.map(f => rebuildSession(f, busy.has(path.basename(f, ".jsonl"))))))
+            .filter(s => inside(s.transcript.cwd) && s.steps.length) // the lossy dir name only nominated it
+            .map(s => s.steps)
+            .sort((a, b) => Date.parse(a[0]!.time) - Date.parse(b[0]!.time));
+
+        if (await indexMatchesHead(me.path)) await store.clearStaged(me.path);
+        const showClosed = store.showClosed;
+        const [rows, t] = await Promise.all([
+            buildTimeline({ worktrees, main, hideCherryPicked: cfg.get("hideCherryPicked", true), sessions, isClosed: store.isClosed, showClosed }),
+            target(me.path),
+        ]);
+        const trees = new Map(await Promise.all(worktrees.map(async w => [w.path, await readTree(w.path, w.head)] as const)));
+        const m = await computeMarks(rows, t, store.isClosed, store.staged(me.path), trees);
+        content.worktrees = new Set(worktrees.map(w => w.path));
+        tree.update(rows, m, me.path);
+        marks.set(m);
+        view.message = rows.length ? "" : "No unfinished work.";
+    }
+
+    let running = false, again = false, timer: NodeJS.Timeout | undefined;
+    const refresh = (): void => {
+        if (running) { again = true; return; }
+        running = true;
+        const started = Date.now();
+        rebuild()
+            .then(() => log(`refreshed in ${Date.now() - started} ms`))
+            .catch(e => { log(`refresh failed: ${e instanceof Error ? e.stack ?? e.message : String(e)}`); view.message = "Claude Worktrack could not read this repository. Details are in its output."; })
+            .finally(() => { running = false; if (again) { again = false; refresh(); } });
+    };
+    const schedule = (): void => { clearTimeout(timer); timer = setTimeout(refresh, 500); };
+    ctx.subscriptions.push({ dispose: () => clearTimeout(timer) },
+        vscode.workspace.onDidChangeConfiguration(e => { if (e.affectsConfiguration("worktrack")) schedule(); }));
+
+    registerCommands(ctx, { store, window: () => window, refresh, log });
+    refresh();
 }
 
 export function deactivate(): void {}

@@ -1,20 +1,28 @@
 import type * as vscode from "vscode";
-import { todo } from "../util/todo";
 import type { RowId } from "../types";
 
 /**
- * Persistent view state: closed rows (shared by all windows of the repo) and Staged marks (per worktree index).
- * Lives in workspace storage, shared across windows: never prune what another window may still show.
+ * Persistent view state in workspace storage: closed rows, Staged marks (per worktree index) and the Show Closed switch.
+ * Ids are only ever added or removed by the user's commands, never pruned (other windows may still show them).
  */
 export class Store {
-    constructor(private readonly memento: vscode.Memento) {}
+    private readonly closed: Set<RowId>;
 
-    isClosed(id: RowId): boolean { return todo("isClosed"); }
-    close(ids: RowId[]): Thenable<void> { return todo("close"); }
-    reopen(ids: RowId[]): Thenable<void> { return todo("reopen"); }
+    constructor(private readonly memento: vscode.Memento) {
+        this.closed = new Set(memento.get<RowId[]>("closed", []));
+    }
 
-    isStaged(worktree: string, id: RowId): boolean { return todo("isStaged"); }
-    markStaged(worktree: string, ids: RowId[]): Thenable<void> { return todo("markStaged"); }
-    /** Called when the index becomes empty. */
-    clearStaged(worktree: string): Thenable<void> { return todo("clearStaged"); }
+    get showClosed(): boolean { return this.memento.get("showClosed", false); }
+    setShowClosed(on: boolean): Thenable<void> { return this.memento.update("showClosed", on); }
+
+    isClosed = (id: RowId): boolean => this.closed.has(id);
+    close(ids: RowId[]): Thenable<void> { ids.forEach(i => this.closed.add(i)); return this.memento.update("closed", [...this.closed]); }
+    reopen(ids: RowId[]): Thenable<void> { ids.forEach(i => this.closed.delete(i)); return this.memento.update("closed", [...this.closed]); }
+
+    staged(worktree: string): Set<RowId> { return new Set(this.memento.get<RowId[]>(`staged:${worktree}`, [])); }
+    markStaged(worktree: string, ids: RowId[]): Thenable<void> {
+        return this.memento.update(`staged:${worktree}`, [...new Set([...this.staged(worktree), ...ids])]);
+    }
+    /** Called when the index becomes empty: every Staged mark goes at once. */
+    clearStaged(worktree: string): Thenable<void> { return this.memento.update(`staged:${worktree}`, undefined); }
 }

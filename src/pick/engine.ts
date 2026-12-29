@@ -1,25 +1,128 @@
-import { todo } from "../util/todo";
-import type { Outcome } from "../types";
-import type { IndexWrite } from "../git/git";
-import type { PickPlan } from "./plan";
+import * as g from "../git/git";
+import type { BlobId, FileChange, Outcome, RepoPath, Row } from "../types";
+import { Lru } from "../util/lru";
+import { statKey } from "../util/stat";
 
 /**
- * The single pick engine: merge a plan onto the window's index entries.
- * `simulate` is what marks use; `pick` = simulate + one writeIndex. Same code, same baseline,
+ * The single pick engine. A planner turns any row into leaves and their changes; `simulate` folds the changes onto
+ * the window's index entries; a pick writes the result once. Marks call the same `simulate` with the same index,
  * so a mark always predicts its pick (convention: Marks predict the pick).
  */
-export interface Prepared {
-    outcome: Outcome;
-    /** Fully prepared entries; written only when the user accepts. */
-    writes: IndexWrite[];
+
+/** The window's worktree and its index, read once per refresh or pick. */
+export interface Target { cwd: string; index: Map<RepoPath, g.Entry>; empty: BlobId; zero: string }
+
+export async function target(cwd: string): Promise<Target> {
+    const [index, empty] = await Promise.all([g.readIndex(cwd), g.emptyBlob(cwd)]);
+    return { cwd, index, empty, zero: "0".repeat(empty.length) };
 }
 
-/** Merge every change (base = change.before, ours = index entry, theirs = change.after). Writes blobs, not the index. */
-export async function simulate(worktree: string, plan: PickPlan): Promise<Prepared> {
-    return todo("simulate");
+// --- Planner ---
+
+const LEAVES = new Set(["commit", "step", "current", "local"]);
+
+/** Rows that hold their own changes; every other row (except files) is a group. */
+export const isLeaf = (r: Row): boolean => LEAVES.has(r.kind);
+
+/**
+ * Leaves a pick of `row` applies, in fold order. Groups leave out closed rows; the window's own worktree leaves out
+ * its commits, which its branch already has.
+ */
+export function leaves(row: Row, window: string, isClosed: (id: string) => boolean): Row[] {
+    if (isLeaf(row)) return [row];
+    const out: Row[] = [];
+    const walk = (r: Row) => {
+        if (isLeaf(r)) {
+            if (!isClosed(r.id) && !(r.kind === "commit" && r.worktree === window)) out.push(r);
+        } else r.children.forEach(walk);
+    };
+    walk(row);
+    return out.sort((a, b) => a.order - b.order);
 }
 
-/** Write the prepared entries in one step. Caller has already confirmed dialogs. */
-export async function commit(worktree: string, prepared: Prepared): Promise<void> {
-    return todo("commit");
+// --- Simulation ---
+
+/** Content of a path while folding: a blob, the working file, or absent. */
+type State = { blob: BlobId } | { disk: string } | null;
+
+/** Bounded caches over immutable keys (pitfalls: every cache has a limit). */
+const merges = new Lru<string, BlobId | null>(5_000);
+const stored = new Lru<string, BlobId>(2_000); // working file version → stored blob
+
+/** Store a working file as the target would stage it at `path`. Memoized per file version. */
+async function storeDisk(t: Target, path: RepoPath, abs: string): Promise<BlobId> {
+    const key = `${t.cwd}\0${path}\0${await statKey(abs)}`;
+    let id = stored.get(key);
+    if (!id) stored.set(key, (id = (await g.hashAs(t.cwd, path, [abs]))[0]!));
+    return id;
+}
+
+async function merge(t: Target, ours: BlobId, base: BlobId, theirs: BlobId): Promise<BlobId | null> {
+    const key = `${ours} ${base} ${theirs}`;
+    let m = merges.get(key);
+    if (m === undefined) merges.set(key, (m = (await g.mergeBlobs(t.cwd, ours, base, theirs)) ?? null));
+    return m;
+}
+
+/**
+ * Whether a commit's tree holds a change: it could be taken out of the tree again cleanly (convention of
+ * Possibly merged). Taking it out must change something, so a tree that never had the change does not hold it.
+ */
+export async function holds(t: Target, tree: Map<RepoPath, g.Entry>, c: FileChange): Promise<boolean> {
+    const head = tree.get(c.path)?.blob;
+    if (c.after === undefined) return head === undefined;
+    if (head === undefined) return false;
+    if (head === c.after || c.before === undefined) return true; // a created file is held once the tree has it
+    const out = await merge(t, head, c.after, c.before);
+    return out !== null && out !== head;
+}
+
+export interface Prepared { outcome: Outcome; writes: g.IndexWrite[] }
+
+/**
+ * Fold `changes` onto the index: per change, base = its before side, ours = the content so far, theirs = its after
+ * side. Writes blobs, never the index. Only `prepare` computes the index writes: a mark needs the outcome alone,
+ * and skipping the writes keeps it from storing every working file that a pick would stage.
+ */
+export async function simulate(t: Target, changes: FileChange[], prepare: boolean): Promise<Prepared> {
+    const state = new Map<RepoPath, State>();
+    const conflicts = new Set<RepoPath>();
+    // A working file that vanished since the refresh cannot be staged; it counts as a conflict (rare race).
+    const blobOf = async (p: RepoPath, s: { blob: BlobId } | { disk: string }) =>
+        "blob" in s ? s.blob : storeDisk(t, p, s.disk).catch(() => { conflicts.add(p); return null; });
+    for (const c of changes) {
+        const p = c.path;
+        if (conflicts.has(p)) continue;
+        const entry = t.index.get(p);
+        if (entry?.conflicted) { conflicts.add(p); continue; }
+        const cur: State = state.has(p) ? state.get(p)! : entry ? { blob: entry.blob } : null;
+        const next: State = c.disk ? { disk: c.disk } : c.after ? { blob: c.after } : null;
+        const curBlob = cur && (await blobOf(p, cur));
+        if (conflicts.has(p)) continue;
+        if (curBlob === (c.before ?? null)) state.set(p, next); // fast path: the change applies as recorded
+        else if (next === null || cur === null) {
+            if (next !== cur) conflicts.add(p); // delete vs edit, or edit of a path the index lacks
+        } else {
+            const theirs = await blobOf(p, next);
+            if (theirs === null || theirs === curBlob) continue; // vanished, or the content already holds the change
+            const m = await merge(t, curBlob!, c.before ?? t.empty, theirs);
+            if (m === null) conflicts.add(p);
+            else state.set(p, { blob: m });
+        }
+    }
+    if (conflicts.size) return { outcome: { kind: "conflicts", files: [...conflicts] }, writes: [] };
+    const writes: g.IndexWrite[] = [];
+    if (prepare) for (const [p, s] of state) {
+        const entry = t.index.get(p);
+        if (s === null) { if (entry) writes.push({ path: p, remove: true }); continue; }
+        const blob = await blobOf(p, s);
+        if (blob === null) return { outcome: { kind: "conflicts", files: [p] }, writes: [] };
+        if (blob !== entry?.blob) writes.push({ path: p, mode: entry?.mode ?? changes.find(c => c.path === p)!.mode, blob });
+    }
+    return { outcome: { kind: "clean" }, writes };
+}
+
+/** Write the prepared entries in one step. The caller has already confirmed any dialog. */
+export function commit(t: Target, prepared: Prepared): Promise<void> {
+    return g.writeIndex(t.cwd, prepared.writes, t.zero);
 }

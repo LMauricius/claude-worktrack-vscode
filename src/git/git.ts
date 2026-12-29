@@ -1,66 +1,258 @@
-import { todo } from "../util/todo";
-import type { BlobId, CommitId, RepoPath, Worktree } from "../types";
+import { spawn } from "child_process";
+import type { BlobId, FileChange, RepoPath, Worktree } from "../types";
+import { Lru } from "../util/lru";
 
 /**
  * Thin wrapper over git plumbing. The only module that spawns git.
  * Rule: nothing here writes the working tree, creates commits, branches, stashes or refs.
- * The single write is `writeIndex` (atomic, via a temp index file + rename).
+ * Writes: loose blobs (`hash-object -w`, `merge-file --object-id`) and `writeIndex`.
  */
 
-/** Run git with argv (no shell); return stdout as Buffer. Non-zero exit throws a typed error, never shown raw. */
-export async function git(cwd: string, args: string[], input?: Buffer): Promise<Buffer> {
-    return todo("git");
+// --- Process runner ---
+
+/**
+ * Every call runs with:
+ * - GIT_LITERAL_PATHSPECS: paths are never globs (a file named `*.ts` must not match all files);
+ * - GIT_OPTIONAL_LOCKS=0: read commands never refresh and rewrite the index behind the user's back;
+ * - no inherited GIT_DIR, GIT_WORK_TREE or GIT_INDEX_FILE: they would point every call (and the index write)
+ *   at another repository or index than the worktree given as cwd.
+ */
+const ENV: NodeJS.ProcessEnv = { ...process.env, GIT_LITERAL_PATHSPECS: "1", GIT_OPTIONAL_LOCKS: "0", LC_ALL: "C" };
+for (const k of ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"]) delete ENV[k];
+
+/** Failed git call. The message is for logs; commands show their own plain-words refusal instead. */
+export class GitError extends Error {}
+
+/** Spawn limit: a refresh can ask for hundreds of hashes and merges at once. */
+const MAX_PROCS = 8;
+let running = 0;
+const waiting: (() => void)[] = [];
+
+/** Run git with argv (no shell). Resolves stdout and the exit code; any code outside `ok` throws GitError. */
+export async function git(cwd: string, args: string[], opts: { input?: string | Buffer; ok?: number[]; env?: NodeJS.ProcessEnv } = {}): Promise<{ out: Buffer; code: number }> {
+    // A finishing call hands its slot straight to the next waiter, so the limit holds without races.
+    if (running < MAX_PROCS) running++;
+    else await new Promise<void>(r => waiting.push(r));
+    try {
+        return await new Promise((resolve, reject) => {
+            const p = spawn("git", args, { cwd, env: opts.env ? { ...ENV, ...opts.env } : ENV, stdio: ["pipe", "pipe", "pipe"] });
+            const out: Buffer[] = [], err: Buffer[] = [];
+            p.stdout.on("data", (b: Buffer) => out.push(b));
+            p.stderr.on("data", (b: Buffer) => err.push(b));
+            p.on("error", e => reject(new GitError(`git ${args[0]}: ${e.message}`)));
+            p.on("close", code => {
+                const c = code ?? -1;
+                if ((opts.ok ?? [0]).includes(c)) resolve({ out: Buffer.concat(out), code: c });
+                else reject(new GitError(`git ${args.join(" ")} (${c}): ${Buffer.concat(err).toString().trim()}`));
+            });
+            p.stdin.on("error", () => {}); // git may exit before reading all input; the exit code tells.
+            p.stdin.end(opts.input ?? "");
+        });
+    } finally {
+        const next = waiting.shift();
+        if (next) next();
+        else running--;
+    }
 }
 
-/** `git worktree list --porcelain -z`. */
-export async function listWorktrees(repo: string): Promise<Worktree[]> {
-    return todo("listWorktrees");
+/** Stdout as text without the final newline. */
+async function text(cwd: string, args: string[], ok?: number[]): Promise<string> {
+    return (await git(cwd, args, ok ? { ok } : {})).out.toString().replace(/\n$/, "");
 }
 
-/** Index entries for paths: `git ls-files -s -z`. Missing path → undefined (not staged / absent). */
-export async function readIndex(worktree: string, paths: RepoPath[]): Promise<Map<RepoPath, { mode: string; blob: BlobId } | undefined>> {
-    return todo("readIndex");
+/** Split NUL-terminated output, dropping the empty tail. */
+function fields(b: Buffer): string[] {
+    const f = b.toString().split("\0");
+    f.pop();
+    return f;
 }
 
-/** True when the index equals HEAD (`git diff --cached --quiet`). Used to drop every Staged mark. */
-export async function indexIsEmpty(worktree: string): Promise<boolean> {
-    return todo("indexIsEmpty");
+// --- Repository layout ---
+
+/** `git worktree list --porcelain -z`. Missing (prunable) and bare entries are left out. */
+export async function listWorktrees(cwd: string): Promise<Worktree[]> {
+    const list: Worktree[] = [];
+    let cur: Partial<Worktree> & { skip?: boolean } = {};
+    for (const f of fields((await git(cwd, ["worktree", "list", "--porcelain", "-z"])).out)) {
+        if (f === "") {
+            if (cur.path && cur.head && !cur.skip) list.push({ path: cur.path, head: cur.head, branch: cur.branch, isMain: list.length === 0 && !cur.skip });
+            cur = {};
+        } else if (f.startsWith("worktree ")) cur.path = f.slice(9);
+        else if (f.startsWith("HEAD ")) cur.head = f.slice(5);
+        else if (f.startsWith("branch ")) cur.branch = f.slice(7).replace(/^refs\/heads\//, "");
+        else if (f === "bare" || f.startsWith("prunable")) cur.skip = true;
+    }
+    return list;
 }
 
-/** Store content as blob (`git hash-object -w --stdin`). Applies no filters: content is already canonical. */
-export async function writeBlob(repo: string, content: Buffer): Promise<BlobId> {
-    return todo("writeBlob");
+/** Branch commits are measured against: the setting, else origin's default branch, else main or master. */
+export async function mainBranch(cwd: string, setting: string): Promise<string | undefined> {
+    const tries = setting ? [setting] : [await text(cwd, ["symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD"], [0, 1]), "main", "master"];
+    for (const ref of tries) {
+        if (ref && (await git(cwd, ["rev-parse", "--verify", "-q", `${ref}^{commit}`], { ok: [0, 1] })).code === 0) return ref;
+    }
+    return undefined;
 }
 
-/** Read blob bytes (`git cat-file --batch`, one long-lived process per repo). */
-export async function readBlob(repo: string, blob: BlobId): Promise<Buffer> {
-    return todo("readBlob");
+// --- Commits ---
+
+export interface CommitInfo { sha: string; subject: string; claude: boolean }
+
+/** Non-merge commits on `head` missing from `main`, oldest first. Optionally hides patches main already has. */
+export async function unmergedCommits(cwd: string, main: string, head: string, hideCherryPicked: boolean): Promise<CommitInfo[]> {
+    const range = hideCherryPicked ? ["--cherry-pick", "--right-only", `${main}...${head}`] : [`${main}..${head}`];
+    const out = (await git(cwd, ["log", "-z", "--reverse", "--no-merges", "--format=%H%x01%s%x01%b", ...range, "--"])).out;
+    return fields(out).map(rec => {
+        const [sha = "", subject = "", body = ""] = rec.split("\x01");
+        return { sha, subject, claude: /noreply@anthropic\.com/i.test(body) };
+    });
 }
 
-/** Blob id of a working file as git would stage it (`git hash-object --path=<p>`; clean filters, EOL). */
-export async function hashWorkingFile(worktree: string, path: RepoPath): Promise<BlobId> {
-    return todo("hashWorkingFile");
+const ZERO = /^0+$/;
+
+/** Parse `--raw -z` records (":m1 m2 a b S\0path\0") into changes. Gitlinks (submodules) are skipped. */
+function parseRaw(f: string[]): FileChange[] {
+    const changes: FileChange[] = [];
+    for (let i = 0; i + 1 < f.length; i += 2) {
+        const [m1, m2, a, b] = f[i]!.slice(1).split(" ");
+        if (m1 === "160000" || m2 === "160000") continue;
+        changes.push({ path: f[i + 1]!, before: ZERO.test(a!) ? undefined : a, after: ZERO.test(b!) ? undefined : b, mode: ZERO.test(m2!) ? m1! : m2! });
+    }
+    return changes;
 }
 
-/** Commits on `head` missing from `main`, oldest first (`git rev-list --reverse --cherry-pick` optional). */
-export async function unmergedCommits(repo: string, head: CommitId, main: string, hideCherryPicked: boolean): Promise<CommitId[]> {
-    return todo("unmergedCommits");
-}
-
-/** 3-way content merge of one file (`git merge-file -p --stdin`-style via temp blobs). Never touches the worktree. */
-export async function mergeBlobs(repo: string, base: BlobId | undefined, ours: BlobId | undefined, theirs: BlobId | undefined): Promise<{ blob: BlobId | undefined; conflicted: boolean }> {
-    return todo("mergeBlobs");
+/** Changes a commit makes against its first parent (or the empty tree for a root commit). */
+export async function commitChanges(cwd: string, sha: string): Promise<FileChange[]> {
+    const f = fields((await git(cwd, ["diff-tree", "-r", "-z", "--no-renames", "--no-commit-id", "--root", "--no-abbrev", sha])).out);
+    return parseRaw(f);
 }
 
 /**
- * Write all index entries at once (`git update-index --index-info -z` on a copy of the index, then rename).
- * Conflicted files are written as stage 1/2/3 entries.
+ * `path\0blob` keys (`path\0-` for a deletion) of every state a path had in a commit reachable from `heads`
+ * and committed since `since` (unix seconds). The proving commit must be newer than the step, so the bound is exact.
  */
-export async function writeIndex(worktree: string, entries: IndexWrite[]): Promise<void> {
-    return todo("writeIndex");
+const histories = new Lru<string, Set<string>>(2); // keyed by heads and bound: a refresh without commits reuses it
+
+export async function historyStates(cwd: string, heads: string[], since: number): Promise<Set<string>> {
+    const key = `${heads.join(" ")} ${since}`;
+    const hit = histories.get(key);
+    if (hit) return hit;
+    const out = (await git(cwd, ["log", "-z", "--format=", "--raw", "--no-renames", "--no-abbrev", "--no-merges", `--since=@${since}`, ...heads, "--"])).out;
+    const set = new Set<string>();
+    const f = fields(out).map(s => s.replace(/^\n+/, "")); // records of separate commits are joined by blank lines
+    for (const c of parseRaw(f)) set.add(`${c.path}\0${c.after ?? "-"}`);
+    histories.set(key, set);
+    return set;
 }
 
-export type IndexWrite =
-    | { path: RepoPath; mode: string; blob: BlobId }
-    | { path: RepoPath; remove: true }
-    | { path: RepoPath; conflict: { base?: BlobId; ours?: BlobId; theirs?: BlobId }; mode: string };
+// --- Trees, index and working files ---
+
+export interface Entry { mode: string; blob: BlobId; conflicted: boolean }
+
+/** HEAD trees are immutable: cache by commit id. */
+const trees = new Lru<string, Map<RepoPath, Entry>>(8);
+
+/** Every blob entry of a commit's tree (`ls-tree -r`). */
+export async function readTree(cwd: string, commit: string): Promise<Map<RepoPath, Entry>> {
+    const hit = trees.get(commit);
+    if (hit) return hit;
+    const map = new Map<RepoPath, Entry>();
+    for (const line of fields((await git(cwd, ["ls-tree", "-r", "-z", "--full-tree", commit])).out)) {
+        const tab = line.indexOf("\t");
+        const [mode, type, blob] = line.slice(0, tab).split(" ");
+        if (type === "blob") map.set(line.slice(tab + 1), { mode: mode!, blob: blob!, conflicted: false });
+    }
+    trees.set(commit, map);
+    return map;
+}
+
+/** Every index entry (`ls-files -s`). A path with stage 1-3 entries is conflicted. */
+export async function readIndex(cwd: string): Promise<Map<RepoPath, Entry>> {
+    const map = new Map<RepoPath, Entry>();
+    for (const line of fields((await git(cwd, ["ls-files", "-s", "-z", "--full-name"])).out)) {
+        const tab = line.indexOf("\t");
+        const [mode, blob, stage] = line.slice(0, tab).split(" ");
+        const path = line.slice(tab + 1);
+        if (stage === "0") map.set(path, { mode: mode!, blob: blob!, conflicted: false });
+        else map.set(path, { mode: mode!, blob: blob!, conflicted: true });
+    }
+    return map;
+}
+
+/** True when nothing is staged (index equals HEAD). */
+export async function indexMatchesHead(cwd: string): Promise<boolean> {
+    return (await git(cwd, ["diff", "--cached", "--quiet", "--no-ext-diff"], { ok: [0, 1] })).code === 0;
+}
+
+/** Working files that differ from HEAD, plus untracked files that are not ignored. Paths from the worktree root. */
+export async function changedOnDisk(cwd: string): Promise<RepoPath[]> {
+    const [diff, other] = await Promise.all([
+        git(cwd, ["diff", "HEAD", "--name-only", "-z", "--no-renames", "--no-ext-diff", "--no-relative", "--"]),
+        git(cwd, ["ls-files", "-o", "-z", "--exclude-standard", "--full-name"]),
+    ]);
+    return [...fields(diff.out), ...fields(other.out)];
+}
+
+/** The subset of `paths` that git ignores. */
+export async function ignored(cwd: string, paths: RepoPath[]): Promise<Set<RepoPath>> {
+    if (!paths.length) return new Set();
+    // check-ignore takes plain paths and refuses the literal-pathspec switch.
+    const r = await git(cwd, ["check-ignore", "-z", "--stdin"], { input: paths.join("\0") + "\0", ok: [0, 1], env: { GIT_LITERAL_PATHSPECS: "0" } });
+    return new Set(fields(r.out));
+}
+
+// --- Objects ---
+
+/**
+ * Store files as blobs, filtered as if they lived at `path` (clean filters, EOL), so a backup copy hashes
+ * exactly like the working file would. One process per path; files of one path share it.
+ */
+export async function hashAs(cwd: string, path: RepoPath, files: string[]): Promise<BlobId[]> {
+    return (await text(cwd, ["hash-object", "-w", `--path=${path}`, "--", ...files])).split("\n");
+}
+
+/** Store text as a blob, filtered as if it lived at `path`. */
+export async function hashContent(cwd: string, path: RepoPath, content: string): Promise<BlobId> {
+    return (await git(cwd, ["hash-object", "-w", `--path=${path}`, "--stdin"], { input: content })).out.toString().trim();
+}
+
+/** Hash working files by their own paths (one process). `write` also stores them. */
+export async function hashWorking(cwd: string, paths: RepoPath[], write: boolean): Promise<BlobId[]> {
+    if (!paths.length) return [];
+    const r = await git(cwd, ["hash-object", ...(write ? ["-w"] : []), "--stdin-paths"], { input: paths.join("\n") + "\n" });
+    return r.out.toString().trim().split("\n");
+}
+
+/** Empty blob id per repo (sha1 or sha256), stored so merges can use it as a missing side. */
+const empties = new Map<string, Promise<BlobId>>();
+export function emptyBlob(cwd: string): Promise<BlobId> {
+    let e = empties.get(cwd);
+    if (!e) empties.set(cwd, (e = text(cwd, ["hash-object", "-w", "--stdin"])));
+    return e;
+}
+
+/** 3-way merge of blobs in memory. Returns the merged blob, or undefined on conflict or binary content. */
+export async function mergeBlobs(cwd: string, ours: BlobId, base: BlobId, theirs: BlobId): Promise<BlobId | undefined> {
+    // Exit code: 0 clean, 1..127 the number of conflicts, 255 binary or unreadable input. Others (e.g. git < 2.43
+    // without --object-id) throw, so they surface as errors instead of looking like conflicts.
+    const r = await git(cwd, ["merge-file", "--object-id", ours, base, theirs], { ok: [...Array(128).keys(), 255] });
+    return r.code === 0 ? r.out.toString().trim() : undefined;
+}
+
+/** Blob bytes. The id is validated by the caller. */
+export async function readBlob(cwd: string, blob: BlobId): Promise<Buffer> {
+    return (await git(cwd, ["cat-file", "blob", blob])).out;
+}
+
+// --- The only index write ---
+
+export type IndexWrite = { path: RepoPath; mode: string; blob: BlobId } | { path: RepoPath; remove: true };
+
+/**
+ * Write all entries in one `update-index --index-info` run. Git takes `index.lock`, applies every line and
+ * renames the lock only at the end; any error rolls the lock back, so the index changes completely or not at all.
+ */
+export async function writeIndex(cwd: string, entries: IndexWrite[], zero: string): Promise<void> {
+    const input = entries.map(e => ("remove" in e ? `0 ${zero}\t${e.path}` : `${e.mode} ${e.blob}\t${e.path}`) + "\0").join("");
+    await git(cwd, ["update-index", "-z", "--index-info"], { input });
+}
