@@ -10,3 +10,8 @@
 - **Finished work is proven by any worktree's branch.** The specification limits proving commits to the current branch and the step's own worktree branch. The implementation accepts a commit of any worktree's branch.
 - **Files with a newline in their name** break the batched hashing of working files (`git hash-object --stdin-paths` reads one path per line).
 - **Non-UTF-8 file names** are decoded as UTF-8 throughout.
+- **A path that git refuses stops the whole refresh.** `git check-ignore` exits with an error for a file inside a submodule or behind a symbolic link. One such file among Claude's changes leaves the view with the message that the repository could not be read.
+- **The proving commit is not compared with the step's own time.** The history is read once, from the time of the oldest recorded step. A step that returns a file to a state committed before the step (but after that oldest step) counts as finished, and its change moves to Local changes.
+- **Records without a timestamp are accepted.** A checkpoint line without a timestamp yields a step whose time is not a number. Such a step makes the row order and the history bound undefined.
+- **Sessions started outside the repository are not read.** Transcripts are found by the session's working directory. Work that such a session did inside a worktree shows up under Local changes.
+- **A missing backup hides the file in every step.** The backups of one file are hashed by one git call. When one of them has vanished, the call fails and no step lists the file.
