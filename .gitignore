@@ -1,0 +1,10 @@
+# Build output and dependencies
+node_modules/
+dist/
+out/
+*.vsix
+
+# Desktop and editor-tool metadata
+.directory
+.claude-dev-helper/
+.plugin-config/

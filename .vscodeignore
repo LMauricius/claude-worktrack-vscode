@@ -1,0 +1,6 @@
+# Whitelist: exclude everything, then re-include only what ships in the .vsix.
+**
+!dist/extension.js
+!package.json
+!README.md
+!LICENSE
