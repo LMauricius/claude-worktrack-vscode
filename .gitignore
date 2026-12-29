@@ -8,3 +8,5 @@ out/
 .directory
 .claude-dev-helper/
 .plugin-config/
+.vscode/
+.mcp.json
