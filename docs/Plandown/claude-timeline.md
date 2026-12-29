@@ -9,7 +9,7 @@ Follows:
 ## [Behavior] Steps
 
 - Every prompt that changed something has its own steps, even when later prompts changed the same files.
-- A prompt's work is split into units and actions. Each step shows only its own part of a file.
+- A prompt's work is split into units of work, and each unit into steps. A step shows only its own part of a file.
 - Subagent work belongs to the session that started it.
 
 Follows:
@@ -17,7 +17,7 @@ Follows:
 
 ## [Behavior] Current
 
-- **Current** is the action Claude is doing right now. Its diff ends at the file on disk.
+- **Current** is the step Claude is working on right now. Its diff ends at the file on disk.
 - It exists only while the session is busy. After that, it is an ordinary step.
 
 ## [Behavior] Local changes
@@ -26,15 +26,15 @@ Each worktree, the main checkout included, has one **Local changes** row. It hol
 
 ## [Behavior] Finished work leaves the list
 
-- A step disappears once its change is staged or committed. The rest stays.
+- Work is finished once it is staged or committed. A finished step disappears. The rest stays.
 - You can choose to count only commits as finished, so that staged work stays listed.
 - Files ignored by git are never listed.
 
 ## [Behavior] Gone work
 
-Work that left the disk without being committed (stashed, discarded or checked out again) stays in its place on the timeline, faded.
+Work that left the disk without being committed (stashed, discarded or checked out again) is gone. It stays in its place on the timeline.
 
-- You can cherry-pick it like any other step.
+- You can pick it like any other step.
 - **Forget** removes it from the list.
 - It expires after a set number of days (30 by default).
 

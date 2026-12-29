@@ -6,8 +6,8 @@ Claude Code can change a lot of code in a short time, across several sessions, s
 
 It rests on three promises:
 
-1. **Nothing is lost from sight.** Work stays listed until it is staged, committed or deliberately forgotten.
-2. **Nothing of yours is put at risk.** Taking work only stages it. Your files are never touched.
+1. **Nothing is lost from sight.** Work stays listed until it is staged or committed. Work that is no longer on disk stays until it is forgotten or expires.
+2. **Nothing of yours is put at risk.** Picking work only stages it. Your files are never touched.
 3. **You write the history.** Claude Worktrack creates no commits, branches or stashes.
 
 ## Overview
@@ -26,19 +26,41 @@ flowchart TD
 |---------------|--------------------------------------------------------------|
 | Commit        | A commit that the main branch does not have yet.             |
 | Step          | One change Claude made, named after what it was meant to do. |
-| Current       | What Claude is doing right now.                              |
+| Current       | The step Claude is working on right now.                     |
 | Local changes | Everything in the worktree that Claude did not do.           |
 
-The color of a row tells you what happens when you take it: it applies cleanly, it needs earlier work, it conflicts, it is still being edited, or it is no longer on disk. **Cherry-Pick** then stages that row, or a whole group of rows, in your current worktree.
+The mark of a row tells you what happens when you pick it: it applies cleanly, it needs earlier work, or it conflicts. The mark also tells whether the work is still being edited or is no longer on disk. **Pick** then stages that row, or a whole group of rows, in your current worktree.
 
-## Details
+## Terms
 
-The behavior is specified in [Plandown](Plandown/):
+| Term          | Meaning                                                                                              |
+|---------------|------------------------------------------------------------------------------------------------------|
+| Worktree      | A git worktree of the repository. The main checkout is one of them.                                  |
+| Main branch   | The branch that work is measured against.                                                            |
+| Session       | One Claude Code conversation. The work of its subagents belongs to it.                               |
+| Prompt        | One request in a session: a typed prompt, a slash command, a shell command, or one Claude started.   |
+| Unit of work  | A part of a prompt's work: a subagent, a task, a self-started job, or everything else.               |
+| Step          | One change Claude made with one intent.                                                              |
+| Current       | The step that is in progress.                                                                        |
+| Local changes | The changes in a worktree that Claude did not make.                                                  |
+| Gone work     | Work that left the disk without being committed.                                                     |
+| Finished work | Work that is staged or committed. It leaves the list.                                                |
+| Row           | One line of the view.                                                                                |
+| Group         | A row that holds other rows: a worktree, a session, a prompt or a unit of work.                      |
+| Command       | Something you run on a row from its context menu, such as **Pick**, **Show** or **Forget**.          |
+| Pick          | The command that stages a row's change. "A pick" is one run of it.                                   |
+| Mark          | The color and text of a row that predict its pick.                                                   |
+
+## Specification
+
+The behavior is specified as a [Plandown](Plandown/) folder. A feature is something you can do or see, a behavior tells how a feature acts in one situation, and a convention is a rule that holds across features.
 
 | Topic                                       | File                                              |
 |---------------------------------------------|---------------------------------------------------|
 | Layout, grouping and navigation             | [work-view.md](Plandown/work-view.md)             |
 | Steps, Current, local changes and gone work | [claude-timeline.md](Plandown/claude-timeline.md) |
-| Staging work                                | [cherry-pick.md](Plandown/cherry-pick.md)         |
+| Staging work                                | [pick.md](Plandown/pick.md)                       |
 | Jumping to a session or worktree            | [show.md](Plandown/show.md)                       |
 | Rules that apply everywhere                 | [conventions.md](Plandown/conventions.md)         |
+
+The constraints on any implementation, and the failures they come from, are in [pitfalls.md](pitfalls.md).
