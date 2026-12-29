@@ -16,6 +16,8 @@ Follows:
 
 - Commits missing from the main branch are listed first, oldest first. You can change which branch counts as main.
 - Commits whose changes were already cherry-picked into the main branch are hidden. This can be turned off.
+- A commit of another worktree is also hidden once the current branch contains its change. That is the case when the current branch has a commit with an identical patch, or a commit that was made while the row was marked Staged and that holds the row's whole change.
+- A commit leaves the list by these rules or by being closed. It can be marked Staged, but never Possibly merged.
 
 ## [Behavior] Grouping
 
@@ -27,11 +29,11 @@ Claude's work is grouped by session, then prompt, then unit of work. A unit of w
 
 ## [Behavior] Row order
 
-Rows are in time order. A pick never reorders them. Only their marks change, and finished rows leave.
+Rows are in time order. A pick never reorders them. Only their marks change. Finished and closed rows leave.
 
 ## [Behavior] Work outside worktrees
 
-Changes Claude makes to files under no worktree are listed separately. Nothing marks them as finished, so they stay for a limited time. They cannot be picked.
+Changes Claude makes to files under no worktree are listed separately. Nothing marks them as finished, so they stay for a limited time. They cannot be picked, but they can be closed.
 
 ## [Behavior] Navigation
 

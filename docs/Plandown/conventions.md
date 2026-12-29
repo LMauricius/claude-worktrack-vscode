@@ -14,7 +14,7 @@ A command with the same name works the same way on every row, with the same dial
 
 # [Convention] Marks predict the pick
 
-A row's mark tells what a pick of that row would do. It has two parts: a color, and a text to the right of the row name that states the same in words.
+A row's mark tells what a pick of that row would do, or that the work has already been taken. It has two parts: a color, and a text to the right of the row name that states the same in words.
 
 The color shows the outcome of the pick:
 
@@ -22,19 +22,25 @@ The color shows the outcome of the pick:
 |--------------------|---------------|-------------------------------------------------|
 | Clean              | Green         | The change applies cleanly.                     |
 | Needs earlier work | Plain         | The change builds on work that is not staged.   |
-| Conflicts          | Warning color | The change conflicts with the staged content.   |
+| Conflicts          | Red           | The change conflicts with the staged content.   |
 
-The state of the work changes that color:
+The state of the work replaces or alters that color:
 
-| State   | Color                       | Meaning                              |
-|---------|-----------------------------|--------------------------------------|
-| Editing | Blue, whatever the outcome  | The work is still being edited.      |
-| Gone    | The outcome's color, faded  | The work is no longer on disk.       |
+| State           | Appearance                          | Meaning                                                                         |
+|-----------------|-------------------------------------|---------------------------------------------------------------------------------|
+| Editing         | Blue, whatever the outcome          | The work is still being edited.                                                 |
+| Staged          | Yellow, whatever the outcome        | A pick has put the work into the index.                                         |
+| Possibly merged | Purple, whatever the outcome        | A commit seems to contain the work, but nothing proves it.                      |
+| Gone            | The row's color, faded              | The work is no longer on disk.                                                  |
+| Closed          | The row's color, name struck through | You closed the row. It is visible only while closed rows are shown.             |
+
+Each of the five colors (green, red, blue, yellow, purple) has exactly one meaning. Fading and striking through combine with any of them.
 
 - An outcome is computed exactly as the pick would run, into the same worktree. A group is judged as the one change it applies.
-- Editing has the highest priority. It spreads to the groups and the worktree above the row.
-- A gone row never changes the mark of its groups.
-- The text names the state and the outcome. An editing row has no outcome to name.
+- Editing has the highest priority. It spreads to the groups and the worktree above the row. Staged comes next, then Possibly merged.
+- A group is Staged when every row in it is Staged. The same holds for Possibly merged. Any other mix leaves the group with its own outcome.
+- A gone or closed row never changes the color of its groups. It is not counted in the rule above either.
+- The text names the state and the outcome. An editing, staged or possibly merged row has no outcome to name. A closed row adds the word "Closed".
 
 Follows:
 - [Convention] One command, one behavior

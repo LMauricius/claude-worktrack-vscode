@@ -26,16 +26,37 @@ Each worktree, the main checkout included, has one **Local changes** row. It hol
 
 ## [Behavior] Finished work leaves the list
 
-- Work is finished once it is staged or committed. A finished step disappears. The rest stays.
-- You can choose to count only commits as finished, so that staged work stays listed.
+A step is finished once every file it changed is proven to be committed. A finished step disappears on its own.
+
+The proving commit must be newer than the step. It must lie in the current branch (the branch or detached commit of the window's worktree) or in the branch of the step's own worktree. A file is proven in one of three ways:
+
+1. The commit holds the file byte for byte as the step left it.
+2. A later step of the same worktree changed the file and is proven for it. The later state was built on the earlier one.
+3. The step was marked **Staged** when the commit was made, and the commit holds the step's change to the file.
+
+A commit holds a change when the change could be taken out of it again cleanly.
+
+- Staged work is not finished. It stays listed and is marked **Staged**.
+- A step that is not finished leaves the list only when you close it or, if it is gone work, when it expires.
 - Files ignored by git are never listed.
+
+## [Behavior] Possibly merged work
+
+A step is marked **Possibly merged** when it is not finished, yet the newest commit of the current branch or of its own worktree's branch holds its whole change. This is the fallback for every case that cannot be proven, such as a change that was committed by hand after further edits.
+
+- The step stays listed until you close it.
+- The mark is removed as soon as neither of those commits holds the change any more.
+- The step can still be picked, like any other row.
+
+Follows:
+- [Convention] Marks predict the pick
 
 ## [Behavior] Gone work
 
 Work that left the disk without being committed (stashed, discarded or checked out again) is gone. It stays in its place on the timeline.
 
 - You can pick it like any other step.
-- **Forget** removes it from the list.
+- You can close it like any other step.
 - It expires after a set number of days (30 by default).
 
 Work that Claude later rewrote is not gone, and neither is work that was ever committed.

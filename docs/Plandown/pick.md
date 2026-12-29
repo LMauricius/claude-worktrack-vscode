@@ -14,7 +14,7 @@ Follows:
 ## [Behavior] Picking a group
 
 - A session, prompt, unit of work or worktree is picked as one change.
-- Gone work is left out of a group. Pick it row by row.
+- Gone work and closed rows are left out of a group. Pick gone work row by row.
 - Picking a worktree includes its commits and its local changes. Picking the window's own worktree skips the commits, since they are already there.
 
 ## [Behavior] Picking work that needs earlier work
@@ -22,7 +22,19 @@ Follows:
 When the picked change builds on work that is not staged, a dialog lists that work. You choose one of the following:
 
 - **Stage All** stages the earlier work and the picked change.
-- **Apply Only This** stages the picked change alone. The earlier work stays listed.
+- **Apply Only This** stages the picked change alone. The earlier work is not marked as staged.
+
+## [Behavior] Picked work is marked Staged
+
+- Once a pick has put a row into the index, that row is marked **Staged**. A picked group marks every row it staged, and **Stage All** also marks the earlier work.
+- Only a pick sets the mark. Work that you stage by hand is not marked.
+- The mark is all that changes. The row stays listed, in its place.
+- The mark tells about the index of the window's worktree. A window on another worktree shows its own marks.
+- Every **Staged** mark is removed at the moment the index becomes empty (nothing is staged any more), whether through a commit or through unstaging. Until then the marks stay, even when you unstage a part by hand.
+- A staged row can be picked again. The pick runs as on any other row, so it restores a part that was unstaged by hand.
+
+Follows:
+- [Convention] Marks predict the pick
 
 ## [Behavior] Picking work that conflicts
 

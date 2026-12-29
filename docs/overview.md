@@ -6,7 +6,7 @@ Claude Code can change a lot of code in a short time, across several sessions, s
 
 It rests on three promises:
 
-1. **Nothing is lost from sight.** Work stays listed until it is staged or committed. Work that is no longer on disk stays until it is forgotten or expires.
+1. **Nothing is lost from sight.** Work stays listed until you close it or it is proven to be committed. Staging only marks it. Work that is no longer on disk stays until it is closed or expires.
 2. **Nothing of yours is put at risk.** Picking work only stages it. Your files are never touched.
 3. **You write the history.** Claude Worktrack creates no commits, branches or stashes.
 
@@ -29,14 +29,14 @@ flowchart TD
 | Current       | The step Claude is working on right now.                     |
 | Local changes | Everything in the worktree that Claude did not do.           |
 
-The mark of a row tells you what happens when you pick it: it applies cleanly, it needs earlier work, or it conflicts. The mark also tells whether the work is still being edited or is no longer on disk. **Pick** then stages that row, or a whole group of rows, in your current worktree.
+The mark of a row tells you what happens when you pick it: it applies cleanly, it needs earlier work, or it conflicts. The mark also tells whether the work is still being edited, is already staged, is possibly merged, or is no longer on disk. **Pick** then stages that row, or a whole group of rows, in your current worktree.
 
 ## Terms
 
 | Term          | Meaning                                                                                              |
 |---------------|------------------------------------------------------------------------------------------------------|
 | Worktree      | A git worktree of the repository. The main checkout is one of them.                                  |
-| Main branch   | The branch that work is measured against.                                                            |
+| Main branch   | The branch that commits are measured against.                                                        |
 | Session       | One Claude Code conversation. The work of its subagents belongs to it.                               |
 | Prompt        | One request in a session: a typed prompt, a slash command, a shell command, or one Claude started.   |
 | Unit of work  | A part of a prompt's work: a subagent, a task, a self-started job, or everything else.               |
@@ -44,12 +44,16 @@ The mark of a row tells you what happens when you pick it: it applies cleanly, i
 | Current       | The step that is in progress.                                                                        |
 | Local changes | The changes in a worktree that Claude did not make.                                                  |
 | Gone work     | Work that left the disk without being committed.                                                     |
-| Finished work | Work that is staged or committed. It leaves the list.                                                |
+| Current branch | The branch of the window's worktree. Picks go into its index.                                       |
+| Finished work | Work that is proven to be committed. It leaves the list.                                             |
+| Staged        | The mark (yellow) of work that a pick has put into the index. It stays listed.                       |
+| Possibly merged | The mark (purple) of work that a commit seems to contain, without proof. It stays listed. |
 | Row           | One line of the view.                                                                                |
 | Group         | A row that holds other rows: a worktree, a session, a prompt or a unit of work.                      |
-| Command       | Something you run on a row from its context menu, such as **Pick**, **Show** or **Forget**.          |
+| Command       | Something you run on a row from its context menu, such as **Pick**, **Close**, **Reopen** or **Show**. |
 | Pick          | The command that stages a row's change. "A pick" is one run of it.                                   |
-| Mark          | The color and text of a row that predict its pick.                                                   |
+| Mark          | The color and text of a row that predict its pick, or tell that the work was already taken.          |
+| Close         | The command that hides a row from the list. **Reopen** brings it back.                               |
 
 ## Specification
 
@@ -60,6 +64,7 @@ The behavior is specified as a [Plandown](Plandown/) folder. A feature is someth
 | Layout, grouping and navigation             | [work-view.md](Plandown/work-view.md)             |
 | Steps, Current, local changes and gone work | [claude-timeline.md](Plandown/claude-timeline.md) |
 | Staging work                                | [pick.md](Plandown/pick.md)                       |
+| Hiding work                                 | [close.md](Plandown/close.md)                     |
 | Jumping to a session or worktree            | [show.md](Plandown/show.md)                       |
 | Rules that apply everywhere                 | [conventions.md](Plandown/conventions.md)         |
 
