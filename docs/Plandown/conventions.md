@@ -30,7 +30,7 @@ The state of the work replaces or alters that color:
 |-----------------|-------------------------------------|---------------------------------------------------------------------------------|
 | Editing         | Blue, whatever the outcome          | The work is still being edited.                                                 |
 | Staged          | Yellow, whatever the outcome        | A pick has put the work into the index.                                         |
-| Possibly merged | Purple, whatever the outcome        | A commit seems to contain the work, but nothing proves it.                      |
+| Possibly merged | Purple, whatever the outcome        | The index or a commit seems to contain the work, but nothing proves it.         |
 | Gone            | The row's color, faded              | The work is no longer on disk.                                                  |
 | Closed          | The row's color, name struck through | You closed the row. It is visible only while closed rows are shown.             |
 

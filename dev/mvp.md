@@ -19,7 +19,7 @@ This file tracks which parts of the [specification](../docs/Plandown/) the first
 | Staged marks, cleared when the index becomes empty | pick | done |
 | The picked row's name is added to the commit message box | pick | done |
 | Marks: Clean, Conflicts, Editing, Staged, Closed, computed by the pick engine | conventions | done |
-| Possibly merged mark (HEAD of the window's or the step's worktree holds the whole change) | claude-timeline | done |
+| Possibly merged mark (the window's index, its HEAD or the row's own worktree's HEAD holds the whole change) | claude-timeline | done |
 | Close, Reopen, Show Closed | close | done |
 | Show for a worktree (opens its window) | show | done |
 | File diffs (preview on click, Open Diff, Open File) over immutable blob documents | work-view | done |

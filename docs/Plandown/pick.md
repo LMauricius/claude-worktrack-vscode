@@ -27,7 +27,7 @@ When the picked change builds on work that is not staged, a dialog lists that wo
 ## [Behavior] Picked work is marked Staged
 
 - Once a pick has put a row into the index, that row is marked **Staged**. A picked group marks every row it staged, and **Stage All** also marks the earlier work.
-- Only a pick sets the mark. Work that you stage by hand is not marked.
+- Only a pick sets the mark. Work that you stage by hand is not marked **Staged**; once the index holds it, it is marked **Possibly merged** instead.
 - The mark is all that changes. The row stays listed, in its place.
 - The mark tells about the index of the window's worktree. A window on another worktree shows its own marks.
 - Every **Staged** mark is removed at the moment the index becomes empty (nothing is staged any more), whether through a commit or through unstaging. Until then the marks stay, even when you unstage a part by hand.

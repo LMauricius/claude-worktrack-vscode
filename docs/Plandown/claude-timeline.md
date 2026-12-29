@@ -42,10 +42,10 @@ A commit holds a change when the change could be taken out of it again cleanly.
 
 ## [Behavior] Possibly merged work
 
-A step is marked **Possibly merged** when it is not finished, yet the newest commit of the current branch or of its own worktree's branch holds its whole change. This is the fallback for every case that cannot be proven, such as a change that was committed by hand after further edits.
+A step or a **Local changes** row is marked **Possibly merged** when it is not finished, yet its whole change is held by the index of the window's worktree, by the newest commit of the current branch, or by the newest commit of its own worktree's branch. This is the fallback for every case that cannot be proven, such as a change that was staged or committed by hand after further edits.
 
 - The step stays listed until you close it.
-- The mark is removed as soon as neither of those commits holds the change any more.
+- The mark is removed as soon as none of them holds the change any more.
 - The step can still be picked, like any other row.
 
 Follows:

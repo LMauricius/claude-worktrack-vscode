@@ -65,15 +65,20 @@ async function merge(t: Target, ours: BlobId, base: BlobId, theirs: BlobId): Pro
 }
 
 /**
- * Whether a commit's tree holds a change: it could be taken out of the tree again cleanly (convention of
- * Possibly merged). Taking it out must change something, so a tree that never had the change does not hold it.
+ * Whether a tree (a commit's, or the index) holds a change: it could be taken out of it again cleanly (convention
+ * of Possibly merged). Taking it out must change something, so a tree that never had the change does not hold it.
+ * A working-file side is stored only when the tree has the path (a path it lacks cannot hold an edit).
  */
 export async function holds(t: Target, tree: Map<RepoPath, g.Entry>, c: FileChange): Promise<boolean> {
-    const head = tree.get(c.path)?.blob;
-    if (c.after === undefined) return head === undefined;
+    const entry = tree.get(c.path);
+    if (entry?.conflicted) return false;
+    const head = entry?.blob;
+    if (!c.disk && c.after === undefined) return head === undefined; // a deletion
     if (head === undefined) return false;
-    if (head === c.after || c.before === undefined) return true; // a created file is held once the tree has it
-    const out = await merge(t, head, c.after, c.before);
+    const after = c.disk ? await storeDisk(t, c.path, c.disk).catch(() => null) : c.after;
+    if (!after) return false;
+    if (head === after || c.before === undefined) return true; // a created file is held once the tree has it
+    const out = await merge(t, head, after, c.before);
     return out !== null && out !== head;
 }
 

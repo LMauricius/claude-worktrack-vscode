@@ -1,7 +1,7 @@
 import * as vscode from "vscode";
 import type { Entry } from "../git/git";
 import { holds, isLeaf, leaves, simulate, type Target } from "../pick/engine";
-import type { RepoPath, Row, RowId } from "../types";
+import type { FileChange, RepoPath, Row, RowId } from "../types";
 
 /**
  * Mark = color + text (convention: Marks predict the pick). The outcome comes from the pick engine itself, against
@@ -17,8 +17,9 @@ const CLEAN: Mark = { text: "Clean", color: "worktrack.clean" };
 const CONFLICTS: Mark = { text: "Conflicts", color: "worktrack.conflict" };
 
 /**
- * `trees`: HEAD tree of every worktree. A step is possibly merged when, for every file, the HEAD of the window's
- * worktree or of the step's own worktree holds its change. Commits, Current and Local changes never are.
+ * `trees`: HEAD tree of every worktree. A step or Local changes row is possibly merged when, for every file, the
+ * window's index (HEAD plus what is staged), the window's HEAD or the row's own worktree's HEAD holds its change.
+ * Commits never are (spec); Current is Editing anyway.
  */
 export async function computeMarks(roots: Row[], t: Target, isClosed: (id: RowId) => boolean, staged: Set<RowId>,
     trees: Map<string, Map<RepoPath, Entry>>): Promise<Map<RowId, Mark>> {
@@ -27,9 +28,13 @@ export async function computeMarks(roots: Row[], t: Target, isClosed: (id: RowId
     const isMerged = (l: Row): Promise<boolean> => {
         let m = merged.get(l.id);
         if (!m) {
-            const heads = [trees.get(t.cwd)!, trees.get(l.worktree)!];
-            m = l.kind !== "step" ? Promise.resolve(false)
-                : Promise.all(l.changes.map(async c => (await holds(t, heads[0]!, c)) || (await holds(t, heads[1]!, c)))).then(r => r.every(Boolean));
+            const heads = [t.index, trees.get(t.cwd)!, trees.get(l.worktree)!];
+            const held = async (c: FileChange) => {
+                for (const h of heads) if (await holds(t, h, c)) return true;
+                return false;
+            };
+            m = l.kind !== "step" && l.kind !== "local" ? Promise.resolve(false)
+                : Promise.all(l.changes.map(held)).then(r => r.every(Boolean));
             merged.set(l.id, m);
         }
         return m;
