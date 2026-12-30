@@ -4,6 +4,7 @@ import { GitError } from "../git/git";
 import { allLeaves, commit, leaves, simulate, target } from "../pick/engine";
 import type { Store } from "../state/store";
 import type { Row } from "../types";
+import { samePath } from "../util/paths";
 import { blobUri } from "./content";
 
 /**
@@ -27,7 +28,7 @@ export interface App {
  */
 function addToMessage(worktree: string, name: string): void {
     const api = vscode.extensions.getExtension<any>("vscode.git")?.exports?.getAPI?.(1);
-    const repo = api?.repositories?.find((r: any) => r.rootUri?.fsPath === worktree);
+    const repo = api?.repositories?.find((r: any) => r.rootUri && samePath(r.rootUri.fsPath, worktree));
     if (!repo) return;
     const value: string = repo.inputBox.value;
     if (!value.split("\n").includes(name)) repo.inputBox.value = value ? `${value}\n${name}` : name;

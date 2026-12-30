@@ -1,6 +1,7 @@
 import { spawn } from "child_process";
 import type { BlobId, FileChange, RepoPath, Worktree } from "../types";
 import { Lru } from "../util/lru";
+import { native } from "../util/paths";
 
 /**
  * Thin wrapper over git plumbing. The only module that spawns git.
@@ -69,7 +70,7 @@ function fields(b: Buffer): string[] {
 
 // --- Repository layout ---
 
-/** `git worktree list --porcelain -z`. Missing (prunable) and bare entries are left out. */
+/** `git worktree list --porcelain -z`, paths in native form. Missing (prunable) and bare entries are left out. */
 export async function listWorktrees(cwd: string): Promise<Worktree[]> {
     const list: Worktree[] = [];
     let cur: Partial<Worktree> & { skip?: boolean } = {};
@@ -77,7 +78,7 @@ export async function listWorktrees(cwd: string): Promise<Worktree[]> {
         if (f === "") {
             if (cur.path && cur.head && !cur.skip) list.push({ path: cur.path, head: cur.head, branch: cur.branch, isMain: list.length === 0 && !cur.skip });
             cur = {};
-        } else if (f.startsWith("worktree ")) cur.path = f.slice(9);
+        } else if (f.startsWith("worktree ")) cur.path = native(f.slice(9));
         else if (f.startsWith("HEAD ")) cur.head = f.slice(5);
         else if (f.startsWith("branch ")) cur.branch = f.slice(7).replace(/^refs\/heads\//, "");
         else if (f === "bare" || f.startsWith("prunable")) cur.skip = true;
