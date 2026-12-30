@@ -216,16 +216,19 @@ function prune(inp: Inputs, rows: Row[]): Row[] {
     return out;
 }
 
-/** Unmerged commits of a worktree, oldest first. */
+/**
+ * Unmerged commits Claude made in a linked worktree, oldest first. The main worktree's commits and a person's commits
+ * are left out: the git graph already shows them, and listing them repeats the prompts they were made from.
+ */
 async function commitRows(inp: Inputs, wt: Worktree): Promise<Row[]> {
-    if (!inp.main) return [];
-    const list = await g.unmergedCommits(wt.path, inp.main, wt.head, inp.hideCherryPicked);
+    if (!inp.main || wt.isMain) return [];
+    const list = (await g.unmergedCommits(wt.path, inp.main, wt.head, inp.hideCherryPicked)).filter(c => c.claude);
     return Promise.all(list.map(async (c, i) => {
         let changes = commitFiles.get(c.sha);
         if (!changes) commitFiles.set(c.sha, (changes = await g.commitChanges(wt.path, c.sha)));
         // Keyed by worktree too: two worktrees can share an unmerged commit, and tree ids must be unique.
         return withFiles(row("commit", `c:${wt.path}:${c.sha}`, c.subject, wt.path, {
-            tooltip: `${c.sha.slice(0, 10)} ${c.subject}`, origin: c.claude ? "claude" : "person", changes, order: -1e15 + i,
+            tooltip: `${c.sha.slice(0, 10)} ${c.subject}`, origin: "claude", changes, order: -1e15 + i,
         }));
     }));
 }

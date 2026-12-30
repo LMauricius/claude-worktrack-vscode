@@ -1,5 +1,5 @@
 # [Feature] Prompt steps
-    done: false
+    done: true
 
 A single prompt often makes several changes. Its work is split into steps, so that you can read, pick and close each change on its own. Steps are rebuilt from the edits recorded in the session's transcript, between the two checkpoints that frame the prompt.
 
@@ -12,7 +12,7 @@ Follows:
 - [Convention] Names state the intent
 
 ## [Behavior] One step per intent
-    done: false
+    done: true
 
 Claude usually announces a change in a short text before it makes it. A step holds the edits that follow one such text, up to the next one.
 
@@ -23,7 +23,7 @@ Claude usually announces a change in a short text before it makes it. A step hol
 - Picking a prompt applies all of its steps in order. The result is the same as the prompt's whole change.
 
 ## [Behavior] Edits that cannot be split
-    done: false
+    done: true
 
 The edits of each file are replayed in order, starting from the file as it was when the prompt began. Sometimes the records do not allow a clean split:
 
@@ -36,7 +36,7 @@ Follows:
 - [Convention] Never invent content
 
 ## [Behavior] Unrecorded changes
-    done: false
+    done: true
 
 When a file at the start of the next prompt differs from the result of its recorded edits, the difference is listed as a step named **Unrecorded changes**. It closes the prompt. Typical causes are edits made by hand between two prompts, and shell commands that record no diff.
 
@@ -48,7 +48,7 @@ Follows:
 - [Convention] Never invent content
 
 ## [Behavior] Steps while Claude is working
-    done: false
+    done: true
 
 A busy session's prompt is split while Claude works on it.
 

@@ -19,7 +19,7 @@ export interface Worktree {
 }
 
 /** Who or what started a piece of work (convention: Icons show the origin). */
-export type Origin = "prompt" | "slash" | "shell" | "claude" | "person" | "hand";
+export type Origin = "prompt" | "slash" | "shell" | "claude" | "hand";
 
 /**
  * One file change between two states. An absent side means create / delete.

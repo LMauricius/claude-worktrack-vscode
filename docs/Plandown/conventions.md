@@ -1,24 +1,20 @@
 # [Convention] Index only
-    done: true
 
 In a repository, a pick changes only the git index (the staged content). Files on disk are never written, and unstaged edits never block a pick. The extension creates no commits, branches, stashes or refs.
 
 # [Convention] All or nothing
-    done: true
 
 A pick applies completely or changes nothing. A dialog that is declined changes nothing.
 
 A refusal states each cause in plain words, with a safe way forward. No message ever suggests discarding work.
 
 # [Convention] One command, one behavior
-    done: true
 
 A command with the same name works the same way on every row, with the same dialogs.
 
 # [Convention] Marks predict the pick
-    done: false
 
-A row's mark tells what a pick of that row would do, or that the work has already been taken. It has two parts: a color, and a text to the right of the row name that states the same in words.
+A row's mark tells what a pick of that row would do. It has two parts: a color, and a text to the right of the row name that states the same in words.
 
 The color shows the outcome of the pick:
 
@@ -26,78 +22,53 @@ The color shows the outcome of the pick:
 |--------------------|---------------|-------------------------------------------------|
 | Clean              | Green         | The change applies cleanly.                     |
 | Needs earlier work | Plain         | The change builds on work that is not staged.   |
-| Conflicts          | Red           | The change conflicts with the staged content.   |
+| Conflicts          | Warning color | The change conflicts with the staged content.   |
 
-The state of the work replaces or alters that color:
+The state of the work changes that color:
 
-| State           | Appearance                          | Meaning                                                                         |
-|-----------------|-------------------------------------|---------------------------------------------------------------------------------|
-| Editing         | Blue, whatever the outcome          | The work is still being edited.                                                 |
-| Staged          | Yellow, whatever the outcome        | A pick has put the work into the index.                                         |
-| Possibly merged | Purple, whatever the outcome        | The index or a commit seems to contain the work, but nothing proves it.         |
-| Gone            | The row's color, faded              | The work is no longer on disk.                                                  |
-| Closed          | The row's color, name struck through | You closed the row. It is visible only while closed rows are shown.             |
-
-Each of the five colors (green, red, blue, yellow, purple) has exactly one meaning. Fading and striking through combine with any of them.
+| State   | Color                       | Meaning                              |
+|---------|-----------------------------|--------------------------------------|
+| Editing | Blue, whatever the outcome  | The work is still being edited.      |
+| Gone    | The outcome's color, faded  | The work is no longer on disk.       |
 
 - An outcome is computed exactly as the pick would run, into the same worktree. A group is judged as the one change it applies.
-- Editing has the highest priority. It spreads to the groups and the worktree above the row. Staged comes next, then Possibly merged.
-- A group is Staged when every row in it is Staged. The same holds for Possibly merged. Any other mix leaves the group with its own outcome.
-- A gone or closed row never changes the color of its groups. It is not counted in the rule above either.
-- The text names the state and the outcome. An editing, staged or possibly merged row has no outcome to name. A closed row adds the word "Closed".
+- Editing has the highest priority. It spreads to the groups and the worktree above the row.
+- A gone row never changes the mark of its groups.
+- The text names the state and the outcome. An editing row has no outcome to name.
 
 Follows:
 - [Convention] One command, one behavior
 
 # [Convention] Icons show the origin
-    done: true
 
 A row's icon tells who or what started the work:
 
-- A commit was made by Claude or by a person.
 - A step was started by a typed prompt, a slash command, a shell command or Claude itself.
 - A change in progress is Claude's. Local changes were made by hand.
-
-## [Convention] Icons of rows that replaced their group
-    done: false
+- A commit belongs to the project, whoever made it. It always shows the commit icon.
 
 A row that replaced its group shows the group's icon.
 
 # [Convention] Names state the intent
-    done: true
 
 A name reads like a commit subject. It comes from the first source that has one:
 
-1. The previous name, when the prompt is a follow-up such as "yes, do it".
-2. The prompt's first sentence, without openers such as "please".
-3. The changed file names.
-
-Naming works offline. The full prompt is in the tooltip.
-
-## [Convention] Names from plans and tasks
-    done: false
-
-Two sources come before all others, in this order:
-
 1. The title of the plan Claude presented.
 2. The single task Claude tracked.
+3. The previous name, when the prompt is a follow-up such as "yes, do it".
+4. The prompt's first sentence, without openers such as "please".
+5. The changed file names.
 
-## [Convention] Names of steps that share an intent
-    done: false
-
-When several steps share one intent, their group carries it, and each step is named after its own change.
+When several steps share one intent, their group carries it, and each step is named after its own change. Naming works offline. The full prompt is in the tooltip.
 
 # [Convention] Never invent content
-    done: true
 
 When the records are incomplete, show a coarser result: merged steps, or the recorded patch. Never guess a change. Never credit a change to the wrong request without saying so.
 
 # [Convention] Read-only records
-    done: true
 
 Claude Code's files are only read.
 
 # [Convention] Quiet view
-    done: true
 
 Show only what separates or informs. Empty rows, empty groups and worktrees with nothing to show are hidden.

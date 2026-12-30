@@ -5,7 +5,8 @@ import { backupPath } from "./locate";
 /**
  * Transcript scanner. Read-only.
  * The scan decodes only small metadata lines (checkpoints, prompts); tool results, which are about as long as the
- * file they edited, are kept as byte ranges and parsed on demand (pitfalls: do not parse payload lines while scanning).
+ * file they edited, and Claude's texts are kept as byte ranges and parsed on demand (pitfalls: do not parse payload
+ * lines while scanning).
  */
 
 /** File state at a checkpoint: the backup copy, or null when the file did not exist yet. */
@@ -28,6 +29,10 @@ export interface Transcript {
     prompts: Map<string, string>;
     /** Byte ranges [start, end) of tool results that edited files. */
     edits: number[];
+    /** Byte ranges [start, end) of Claude's text lines (narrations). Each content block is written as its own line. */
+    narrations: number[];
+    /** Time of the first user line: a subagent's edits cannot be older. */
+    started: string | undefined;
     /** Bytes consumed; the scan resumes here. */
     offset: number;
     mtime: number;
@@ -40,6 +45,9 @@ const RESULT = Buffer.from('"toolUseResult"');
 const PATCH = Buffer.from('"structuredPatch"');
 const BASH_DIFF = Buffer.from('"bashEditDiff":{"files"');
 const USER = Buffer.from('"type":"user"');
+// Both must match: request blobs (`"type":"api-request-blob"`) repeat the text blocks of assistant messages.
+const TEXT_BLOCK = Buffer.from('"role":"assistant","content":[{"type":"text"');
+const ASSISTANT = Buffer.from('"type":"assistant","uuid"');
 
 const scans = new Map<string, Transcript>();
 const CHUNK = 4 << 20;
@@ -53,7 +61,7 @@ export async function scanTranscript(file: string): Promise<Transcript> {
     const session = path.basename(file, ".jsonl");
     let t = scans.get(file);
     const { size, mtimeMs } = await fs.stat(file);
-    if (!t || size < t.offset) t = { file, session, cwd: undefined, checkpoints: [], prompts: new Map(), edits: [], offset: 0, mtime: 0 };
+    if (!t || size < t.offset) t = { file, session, cwd: undefined, checkpoints: [], prompts: new Map(), edits: [], narrations: [], started: undefined, offset: 0, mtime: 0 };
     t.mtime = mtimeMs;
     if (size > t.offset) {
         const h = await fs.open(file, "r");
@@ -84,6 +92,8 @@ function scanLines(t: Transcript, buf: Buffer, base: number): number {
         const line = buf.subarray(start, nl); // a view: no copy until a line is decoded
         if (line.includes(RESULT)) {
             if (line.includes(PATCH) || line.includes(BASH_DIFF)) t.edits.push(base + start, base + nl);
+        } else if (line.includes(TEXT_BLOCK) && line.includes(ASSISTANT)) {
+            t.narrations.push(base + start, base + nl);
         } else if (line.includes(SNAPSHOT)) {
             snapshot(t, line, base + start);
         } else if (line.includes(USER)) {
@@ -118,11 +128,12 @@ function snapshot(t: Transcript, line: Buffer, offset: number): void {
     }
 }
 
-/** User message line: keeps the session cwd and the prompt text by message uuid. */
+/** User message line: keeps the session cwd, its first time and the prompt text by message uuid. */
 function prompt(t: Transcript, line: Buffer): void {
     const d = parse(line);
     if (!d || typeof d.uuid !== "string") return;
     if (!t.cwd && typeof d.cwd === "string") t.cwd = d.cwd;
+    if (!t.started && typeof d.timestamp === "string") t.started = d.timestamp;
     const c = d.message?.content;
     const text = typeof c === "string" ? c
         : Array.isArray(c) ? c.filter((x: any) => x?.type === "text").map((x: any) => String(x.text)).join("\n") : "";
@@ -144,32 +155,60 @@ export interface RecordedEdit {
     hunks?: Hunk[];
     /** A Write that created the file: it did not exist before. */
     created?: boolean;
+    /** tool_use_id of the call. Stable, so it names step rows. */
+    call: string;
+    /** Byte range [offset, end) of the result line: places the edit after its narration, and lets it be read again. */
+    offset: number;
+    end: number;
 }
 
-/** Parse the edit results in the given byte ranges. Unparseable lines and failed calls yield nothing (never guess). */
-export async function readEdits(file: string, ranges: number[], cwd: string | undefined): Promise<RecordedEdit[]> {
-    if (!ranges.length) return [];
-    const edits: RecordedEdit[] = [];
+/**
+ * Read the lines in `ranges` and hand each parsed line (undefined when unparseable) and its range to `fn`.
+ * Why: readEdits and readNarrations share the open/read/parse loop; payloads are only parsed on demand (pitfalls).
+ */
+async function readRanges(file: string, ranges: number[], fn: (d: any, start: number, end: number) => void): Promise<void> {
+    if (!ranges.length) return;
     const h = await fs.open(file, "r");
     try {
         for (let i = 0; i < ranges.length; i += 2) {
-            const buf = Buffer.allocUnsafe(ranges[i + 1]! - ranges[i]!);
-            await h.read(buf, 0, buf.length, ranges[i]!);
-            const d = parse(buf);
-            const r = d?.toolUseResult;
-            if (!r || typeof r !== "object") continue;
-            const time = String(d.timestamp ?? "");
-            const abs = (p: unknown) => typeof p !== "string" ? undefined : path.isAbsolute(p) ? p : cwd && path.resolve(cwd, p);
-            const f = abs(r.filePath);
-            if (f && typeof r.content === "string" && (r.type === "create" || r.type === "update")) edits.push({ file: f, time, content: r.content, created: r.type === "create" });
-            else if (f && Array.isArray(r.structuredPatch)) edits.push({ file: f, time, hunks: r.structuredPatch });
-            for (const b of Array.isArray(r.bashEditDiff?.files) ? r.bashEditDiff.files : []) {
-                const g = abs(b?.filePath);
-                if (g && Array.isArray(b.hunks)) edits.push({ file: g, time, hunks: b.hunks });
-            }
+            const start = ranges[i]!, end = ranges[i + 1]!;
+            const buf = Buffer.allocUnsafe(end - start);
+            await h.read(buf, 0, buf.length, start);
+            fn(parse(buf), start, end);
         }
     } finally {
         await h.close();
     }
+}
+
+/** Parse the edit results in the given byte ranges. Unparseable lines and failed calls yield nothing (never guess). */
+export async function readEdits(file: string, ranges: number[], cwd: string | undefined): Promise<RecordedEdit[]> {
+    const edits: RecordedEdit[] = [];
+    const abs = (p: unknown) => typeof p !== "string" ? undefined : path.isAbsolute(p) ? p : cwd && path.resolve(cwd, p);
+    await readRanges(file, ranges, (d, offset, end) => {
+        const r = d?.toolUseResult;
+        if (!r || typeof r !== "object") return;
+        const c = d.message?.content;
+        const call = Array.isArray(c) ? c.find((x: any) => typeof x?.tool_use_id === "string")?.tool_use_id : undefined;
+        if (typeof call !== "string") return; // a result without its call cannot name a step
+        const base = { time: String(d.timestamp ?? ""), call, offset, end };
+        const f = abs(r.filePath);
+        if (f && typeof r.content === "string" && (r.type === "create" || r.type === "update")) edits.push({ ...base, file: f, content: r.content, created: r.type === "create" });
+        else if (f && Array.isArray(r.structuredPatch)) edits.push({ ...base, file: f, hunks: r.structuredPatch });
+        for (const b of Array.isArray(r.bashEditDiff?.files) ? r.bashEditDiff.files : []) {
+            const g = abs(b?.filePath);
+            if (g && Array.isArray(b.hunks)) edits.push({ ...base, file: g, hunks: b.hunks });
+        }
+    });
     return edits;
+}
+
+/** Text of narration lines (first 2000 chars each), in range order. Unparseable lines give "". */
+export async function readNarrations(file: string, ranges: number[]): Promise<string[]> {
+    const texts: string[] = [];
+    await readRanges(file, ranges, d => {
+        const c = d?.message?.content;
+        texts.push(Array.isArray(c) ? c.filter((x: any) => x?.type === "text").map((x: any) => String(x.text)).join("\n").slice(0, 2000) : "");
+    });
+    return texts;
 }

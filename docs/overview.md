@@ -24,7 +24,7 @@ flowchart TD
 
 | Row           | What it holds                                                |
 |---------------|--------------------------------------------------------------|
-| Commit        | A commit that the main branch does not have yet.             |
+| Commit        | A commit by Claude in a linked worktree, not yet in main.    |
 | Step          | One change Claude made, named after what it was meant to do. |
 | Current       | The step Claude is working on right now.                     |
 | Local changes | Everything in the worktree that Claude did not do.           |

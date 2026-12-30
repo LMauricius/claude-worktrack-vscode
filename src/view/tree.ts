@@ -10,8 +10,8 @@ import { rowUri, type Mark } from "./marks";
  */
 
 const ICONS: Record<string, string> = {
-    worktree: "repo", session: "comment-discussion", current: "loading~spin", local: "person",
-    prompt: "comment", slash: "symbol-keyword", shell: "terminal", claude: "hubot", person: "git-commit", hand: "person",
+    worktree: "repo", commit: "git-commit", session: "comment-discussion", current: "loading~spin", local: "person",
+    prompt: "comment", slash: "symbol-keyword", shell: "terminal", claude: "hubot", hand: "person",
 };
 
 export class WorkTree implements vscode.TreeDataProvider<Row> {
@@ -48,7 +48,8 @@ export class WorkTree implements vscode.TreeDataProvider<Row> {
         }
         const mark = this.marks.get(row.id);
         item.resourceUri = rowUri(row.id);
-        item.iconPath = new vscode.ThemeIcon(ICONS[row.kind === "step" || row.kind === "commit" ? row.origin : row.kind] ?? "circle-outline");
+        // Steps and prompt groups show their origin (convention: Icons show the origin); commits and groups their kind.
+        item.iconPath = new vscode.ThemeIcon(ICONS[row.kind === "step" || row.kind === "prompt" ? row.origin : row.kind] ?? "circle-outline");
         item.description = [row.description, mark?.text].filter(Boolean).join(" · ");
         const words = [];
         if (mark?.closed) words.push("closed");
