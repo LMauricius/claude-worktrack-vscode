@@ -57,6 +57,30 @@ async function diskHashes(wt: Worktree, rels: string[]): Promise<Map<string, Blo
     return out;
 }
 
+/**
+ * Repo paths that git refuses to stage in `wt`: below a symbolic link, or inside a nested repository (a submodule, a
+ * worktree or clone inside the checkout). Why: `check-ignore` and `update-index` reject them, and a lstat through the
+ * link reads another file's content. Each ancestor directory is tested once.
+ */
+async function unstageable(wt: Worktree, rels: string[]): Promise<Set<string>> {
+    const dirs = new Map<string, Promise<boolean>>();
+    // A directory refuses its files when it or any ancestor is a link or holds a `.git`; the root itself does not count.
+    const refuses = (dir: string): Promise<boolean> => {
+        if (dir === ".") return Promise.resolve(false);
+        let r = dirs.get(dir);
+        if (!r) {
+            const abs = path.join(wt.path, dir);
+            dirs.set(dir, r = refuses(path.posix.dirname(dir)).then(async up => up
+                || !!(await fs.lstat(abs).catch(() => undefined))?.isSymbolicLink()
+                || (await fs.lstat(path.join(abs, ".git")).then(() => true, () => false))));
+        }
+        return r;
+    };
+    const out = new Set<string>();
+    await Promise.all([...new Set(rels)].map(async rel => { if (await refuses(path.posix.dirname(rel))) out.add(rel); }));
+    return out;
+}
+
 const sortBy = <T>(list: T[], key: (t: T) => number): T[] => list.sort((a, b) => key(a) - key(b));
 
 /** Append to a list in a map of lists. */
@@ -150,8 +174,11 @@ async function unfinished(inp: Inputs, changes: Change[]): Promise<Change[]> {
     const out: Change[] = [];
     for (const w of inp.worktrees) {
         const mine = keep.filter(c => c.wt === w);
-        const skip = await g.ignored(w.path, [...new Set(mine.map(c => c.rel))]);
-        out.push(...mine.filter(c => !skip.has(c.rel)));
+        // Unstageable paths first: check-ignore aborts on any of them.
+        const refused = await unstageable(w, mine.map(c => c.rel));
+        const rest = mine.filter(c => !refused.has(c.rel));
+        const skip = await g.ignored(w.path, [...new Set(rest.map(c => c.rel))]);
+        out.push(...rest.filter(c => !skip.has(c.rel)));
     }
     return out;
 }
@@ -196,7 +223,8 @@ async function commitRows(inp: Inputs, wt: Worktree): Promise<Row[]> {
     return Promise.all(list.map(async (c, i) => {
         let changes = commitFiles.get(c.sha);
         if (!changes) commitFiles.set(c.sha, (changes = await g.commitChanges(wt.path, c.sha)));
-        return withFiles(row("commit", `c:${c.sha}`, c.subject, wt.path, {
+        // Keyed by worktree too: two worktrees can share an unmerged commit, and tree ids must be unique.
+        return withFiles(row("commit", `c:${wt.path}:${c.sha}`, c.subject, wt.path, {
             tooltip: `${c.sha.slice(0, 10)} ${c.subject}`, origin: c.claude ? "claude" : "person", changes, order: -1e15 + i,
         }));
     }));
@@ -233,7 +261,9 @@ function sessionRows(inp: Inputs, wt: Worktree, changes: Change[]): Row[] {
  * touched it). Files whose newest step ends at the disk have nothing left over.
  */
 async function localRow(wt: Worktree, changes: Change[]): Promise<Row> {
-    const [paths, tree] = await Promise.all([g.changedOnDisk(wt.path), g.readTree(wt.path, wt.head)]);
+    const [listed, tree] = await Promise.all([g.changedOnDisk(wt.path), g.readTree(wt.path, wt.head)]);
+    const refused = await unstageable(wt, listed);
+    const paths = listed.filter(p => !refused.has(p));
     const newest = new Map<string, Change>();
     for (const c of sortBy(changes.filter(c => c.wt === wt), c => c.time)) newest.set(c.rel, c);
     const claimed = paths.filter(p => newest.has(p));
@@ -244,7 +274,9 @@ async function localRow(wt: Worktree, changes: Change[]): Promise<Row> {
         if (c?.disk) continue;
         const abs = path.join(wt.path, p);
         const st = await fs.lstat(abs).catch(() => undefined);
-        if (st?.isSymbolicLink()) continue; // symlinks are not supported yet: never stage a link's target as its content
+        // Symlinks are not supported yet: never stage a link's target as its content. A directory (submodule, nested
+        // repository or worktree) is no blob at all.
+        if (st?.isSymbolicLink() || st?.isDirectory()) continue;
         const base = c ? c.after : tree.get(p)?.blob;
         if (c && disk.get(p) === base) continue;
         if (!st && base === undefined) continue;

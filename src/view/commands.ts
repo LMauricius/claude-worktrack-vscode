@@ -1,7 +1,7 @@
 import * as path from "path";
 import * as vscode from "vscode";
 import { GitError } from "../git/git";
-import { commit, isLeaf, leaves, simulate, target } from "../pick/engine";
+import { allLeaves, commit, leaves, simulate, target } from "../pick/engine";
 import type { Store } from "../state/store";
 import type { Row } from "../types";
 import { blobUri } from "./content";
@@ -20,11 +20,6 @@ export interface App {
 }
 
 // --- Utilities ---
-
-/** Every leaf id under a row, closed ones included. Why: Reopen must reach rows that the pick planner skips. */
-function allLeaves(row: Row): string[] {
-    return isLeaf(row) ? [row.id] : row.children.flatMap(allLeaves);
-}
 
 /**
  * Add the picked row's name to the Source Control message box, once.

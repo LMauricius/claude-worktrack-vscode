@@ -25,6 +25,14 @@ const LEAVES = new Set(["commit", "step", "current", "local"]);
 export const isLeaf = (r: Row): boolean => LEAVES.has(r.kind);
 
 /**
+ * Every leaf id under a row, closed ones and the window's own commits included.
+ * Why: Close, Reopen and the closed mark concern all rows of a group, not only those a pick applies.
+ */
+export function allLeaves(row: Row): string[] {
+    return isLeaf(row) ? [row.id] : row.children.flatMap(allLeaves);
+}
+
+/**
  * Leaves a pick of `row` applies, in fold order. Groups leave out closed rows; the window's own worktree leaves out
  * its commits, which its branch already has.
  */

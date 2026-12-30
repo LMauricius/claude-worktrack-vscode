@@ -128,21 +128,31 @@ export async function commitChanges(cwd: string, sha: string): Promise<FileChang
 }
 
 /**
- * `path\0blob` keys (`path\0-` for a deletion) of every state a path had in a commit reachable from `heads`
- * and committed since `since` (unix seconds). The proving commit must be newer than the step, so the bound is exact.
+ * `path\0blob` keys (`path\0-` for a deletion) of every state a path had in a commit reachable from `heads` and
+ * committed since `since` (unix seconds), each with the newest committer time (seconds) that produced it.
+ * Why committer time: a rebase or amend that recreates the state counts as a new commit, like the spec's "newer".
+ * `since` only bounds the walk; the caller compares each step's own time.
  */
-const histories = new Lru<string, Set<string>>(2); // keyed by heads and bound: a refresh without commits reuses it
+const histories = new Lru<string, Map<string, number>>(2); // keyed by heads and bound: a refresh without commits reuses it
 
-export async function historyStates(cwd: string, heads: string[], since: number): Promise<Set<string>> {
+export async function historyStates(cwd: string, heads: string[], since: number): Promise<Map<string, number>> {
     const key = `${heads.join(" ")} ${since}`;
     const hit = histories.get(key);
     if (hit) return hit;
-    const out = (await git(cwd, ["log", "-z", "--format=", "--raw", "--no-renames", "--no-abbrev", "--no-merges", `--since=@${since}`, ...heads, "--"])).out;
-    const set = new Set<string>();
-    const f = fields(out).map(s => s.replace(/^\n+/, "")); // records of separate commits are joined by blank lines
-    for (const c of parseRaw(f)) set.add(`${c.path}\0${c.after ?? "-"}`);
-    histories.set(key, set);
-    return set;
+    const out = (await git(cwd, ["log", "-z", "--format=%ct", "--raw", "--no-renames", "--no-abbrev", "--no-merges", `--since=@${since}`, ...heads, "--"])).out;
+    const states = new Map<string, number>();
+    // Output: per commit "ct\0", then "\n:raw\0path\0" and further ":raw\0path\0" records. Raw records start with ':'.
+    const f = fields(out).map(s => s.replace(/^\n+/, ""));
+    let time = 0;
+    for (let i = 0; i < f.length; i++) {
+        if (!f[i]!.startsWith(":")) { time = Number(f[i]); continue; }
+        for (const c of parseRaw([f[i]!, f[++i] ?? ""])) {
+            const k = `${c.path}\0${c.after ?? "-"}`;
+            states.set(k, Math.max(states.get(k) ?? 0, time));
+        }
+    }
+    histories.set(key, states);
+    return states;
 }
 
 // --- Trees, index and working files ---

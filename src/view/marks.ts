@@ -1,6 +1,6 @@
 import * as vscode from "vscode";
 import type { Entry } from "../git/git";
-import { holds, isLeaf, leaves, simulate, type Target } from "../pick/engine";
+import { allLeaves, holds, leaves, simulate, type Target } from "../pick/engine";
 import type { FileChange, RepoPath, Row, RowId } from "../types";
 
 /**
@@ -43,7 +43,8 @@ export async function computeMarks(roots: Row[], t: Target, isClosed: (id: RowId
         if (r.kind === "file") return;
         await Promise.all(r.children.map(visit));
         const ls = leaves(r, t.cwd, isClosed);
-        const closed = isLeaf(r) ? isClosed(r.id) : !ls.length; // a group is closed when all its rows are
+        // A group is closed when all its rows are. Rows a pick skips (the window's own commits) are not closed.
+        const closed = allLeaves(r).every(isClosed);
         let m: Mark = { text: "", color: undefined };
         if (r.editing) m = EDITING;
         else if (ls.length && ls.every(l => staged.has(l.id))) m = STAGED;
