@@ -29,6 +29,8 @@ export interface Transcript {
     prompts: Map<string, string>;
     /** Byte ranges [start, end) of tool results that edited files. */
     edits: number[];
+    /** Byte ranges [start, end) of results whose file changes went unrecorded (unavailable diff, background Bash). */
+    unknowns: number[];
     /** Byte ranges [start, end) of Claude's text lines (narrations). Each content block is written as its own line. */
     narrations: number[];
     /** Time of the first user line: a subagent's edits cannot be older. */
@@ -43,7 +45,10 @@ export interface Transcript {
 const SNAPSHOT = Buffer.from('"type":"file-history-snapshot"');
 const RESULT = Buffer.from('"toolUseResult"');
 const PATCH = Buffer.from('"structuredPatch"');
-const BASH_DIFF = Buffer.from('"bashEditDiff":{"files"');
+const BASH_DIFF = Buffer.from('"bashEditDiff":{');
+const UNAVAILABLE = Buffer.from('"unavailable":true');
+// A background command changes files after its result is written: its changes are never recorded.
+const BACKGROUND = Buffer.from('"backgroundTaskId":"');
 const USER = Buffer.from('"type":"user"');
 // Both must match: request blobs (`"type":"api-request-blob"`) repeat the text blocks of assistant messages.
 const TEXT_BLOCK = Buffer.from('"role":"assistant","content":[{"type":"text"');
@@ -61,7 +66,7 @@ export async function scanTranscript(file: string): Promise<Transcript> {
     const session = path.basename(file, ".jsonl");
     let t = scans.get(file);
     const { size, mtimeMs } = await fs.stat(file);
-    if (!t || size < t.offset) t = { file, session, cwd: undefined, checkpoints: [], prompts: new Map(), edits: [], narrations: [], started: undefined, offset: 0, mtime: 0 };
+    if (!t || size < t.offset) t = { file, session, cwd: undefined, checkpoints: [], prompts: new Map(), edits: [], unknowns: [], narrations: [], started: undefined, offset: 0, mtime: 0 };
     t.mtime = mtimeMs;
     if (size > t.offset) {
         const h = await fs.open(file, "r");
@@ -91,7 +96,9 @@ function scanLines(t: Transcript, buf: Buffer, base: number): number {
     for (let nl = buf.indexOf(10); nl >= 0; start = nl + 1, nl = buf.indexOf(10, start)) {
         const line = buf.subarray(start, nl); // a view: no copy until a line is decoded
         if (line.includes(RESULT)) {
-            if (line.includes(PATCH) || line.includes(BASH_DIFF)) t.edits.push(base + start, base + nl);
+            const bash = line.includes(BASH_DIFF);
+            if (bash || line.includes(PATCH)) t.edits.push(base + start, base + nl);
+            if (line.includes(BACKGROUND) || (bash && line.includes(UNAVAILABLE))) t.unknowns.push(base + start, base + nl);
         } else if (line.includes(TEXT_BLOCK) && line.includes(ASSISTANT)) {
             t.narrations.push(base + start, base + nl);
         } else if (line.includes(SNAPSHOT)) {
@@ -145,7 +152,7 @@ export const byTime = (a: { time: string }, b: { time: string }): number => (a.t
 
 // --- Edit payloads ---
 
-export interface Hunk { oldStart: number; lines: string[] }
+export interface Hunk { oldStart: number; newStart: number; lines: string[] }
 
 /** One recorded edit: either the full new content (Write) or hunks against the previous state. */
 export interface RecordedEdit {
@@ -153,13 +160,28 @@ export interface RecordedEdit {
     time: string;
     content?: string;
     hunks?: Hunk[];
-    /** A Write that created the file: it did not exist before. */
+    /** The file did not exist before this edit (a Write that created it, or a created file of a shell command). */
     created?: boolean;
+    /** The file no longer exists after this edit (a deleted file of a shell command). */
+    deleted?: boolean;
     /** tool_use_id of the call. Stable, so it names step rows. */
     call: string;
     /** Byte range [offset, end) of the result line: places the edit after its narration, and lets it be read again. */
     offset: number;
     end: number;
+}
+
+/**
+ * A result whose file changes went unrecorded: when it happened and where it sits.
+ * Why: the single candidate rule needs the step during which the command ran, not its payload.
+ */
+export interface UnknownAction { call: string; time: string; offset: number }
+
+/** tool_use_id of a result line's call, or undefined. */
+function callOf(d: any): string | undefined {
+    const c = d?.message?.content;
+    const call = Array.isArray(c) ? c.find((x: any) => typeof x?.tool_use_id === "string")?.tool_use_id : undefined;
+    return typeof call === "string" ? call : undefined;
 }
 
 /**
@@ -188,19 +210,38 @@ export async function readEdits(file: string, ranges: number[], cwd: string | un
     await readRanges(file, ranges, (d, offset, end) => {
         const r = d?.toolUseResult;
         if (!r || typeof r !== "object") return;
-        const c = d.message?.content;
-        const call = Array.isArray(c) ? c.find((x: any) => typeof x?.tool_use_id === "string")?.tool_use_id : undefined;
-        if (typeof call !== "string") return; // a result without its call cannot name a step
+        const call = callOf(d);
+        if (!call) return; // a result without its call cannot name a step
         const base = { time: String(d.timestamp ?? ""), call, offset, end };
         const f = abs(r.filePath);
         if (f && typeof r.content === "string" && (r.type === "create" || r.type === "update")) edits.push({ ...base, file: f, content: r.content, created: r.type === "create" });
         else if (f && Array.isArray(r.structuredPatch)) edits.push({ ...base, file: f, hunks: r.structuredPatch });
-        for (const b of Array.isArray(r.bashEditDiff?.files) ? r.bashEditDiff.files : []) {
-            const g = abs(b?.filePath);
-            if (g && Array.isArray(b.hunks)) edits.push({ ...base, file: g, hunks: b.hunks });
+        const b = r.bashEditDiff;
+        if (!b || typeof b !== "object") return;
+        // Shell diff: files with hunks first; every other changed file yields an edit without payload, which
+        // breaks its replay (its change is then merged, never guessed). A deletion needs no payload.
+        const paths = (x: unknown) => (Array.isArray(x) ? x : []).map(abs).filter((p): p is string => !!p);
+        const created = new Set(paths(b.createdFiles)), deleted = new Set(paths(b.deletedFiles)), seen = new Set<string>();
+        const flags = (g: string) => ({ ...(created.has(g) && { created: true }), ...(deleted.has(g) && { deleted: true }) });
+        for (const x of Array.isArray(b.files) ? b.files : []) {
+            const g = abs(x?.filePath);
+            if (!g || !Array.isArray(x.hunks) || seen.has(g)) continue;
+            seen.add(g);
+            edits.push({ ...base, file: g, hunks: x.hunks, ...flags(g) });
         }
+        for (const g of new Set([...paths(b.changedFiles), ...created, ...deleted])) if (!seen.has(g)) edits.push({ ...base, file: g, ...flags(g) });
     });
     return edits;
+}
+
+/** Parse the candidate results in the given byte ranges. Lines without a call id yield nothing. */
+export async function readUnknowns(file: string, ranges: number[]): Promise<UnknownAction[]> {
+    const out: UnknownAction[] = [];
+    await readRanges(file, ranges, (d, offset) => {
+        const call = callOf(d);
+        if (call) out.push({ call, time: String(d.timestamp ?? ""), offset });
+    });
+    return out;
 }
 
 /** Text of narration lines (first 2000 chars each), in range order. Unparseable lines give "". */

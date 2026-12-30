@@ -35,6 +35,18 @@ From that point to the end of the prompt, the file's change is shown as one chan
 Follows:
 - [Convention] Never invent content
 
+## [Behavior] Shell edits
+    done: true
+
+Claude also changes files through shell commands. When a command's result records what it changed, those changes belong to the step during which the command ran, like the edits of any other tool.
+
+- A file that the command created starts absent, and a file that it deleted ends absent.
+- Claude Code keeps no backup of most files that only shell commands touch. The state of such a file at the start of a prompt is rebuilt by undoing the recorded edits, starting from the file's next known state: its backup in a later checkpoint, or else the file on disk. When an edit cannot be undone, the file is left out of the prompt and its change shows under **Local changes**.
+- A file that the command changed without a recorded diff ends that step's exact part. Its change from there on is shown as described in [Behavior] Edits that cannot be split.
+
+Follows:
+- [Convention] Never invent content
+
 ## [Behavior] Unrecorded changes
     done: true
 
@@ -42,6 +54,10 @@ When a file at the start of the next prompt differs from the result of its recor
 
 - Its icon shows work done by hand.
 - The last prompt of a session has no next state. Its unrecorded changes are listed under **Local changes**.
+- When exactly one step of the prompt ran a command whose changes were not recorded (its diff was unavailable, or it ran in the background), the unrecorded changes are credited to that step instead. Its tooltip says so. A file that a later step also changed stays under **Unrecorded changes**.
+
+Follows:
+- [Convention] Never invent content
 
 Follows:
 - [Convention] Icons show the origin

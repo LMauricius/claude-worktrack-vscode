@@ -90,7 +90,11 @@ export async function holds(t: Target, tree: Map<RepoPath, g.Entry>, c: FileChan
     return out !== null && out !== head;
 }
 
-export interface Prepared { outcome: Outcome; writes: g.IndexWrite[] }
+/**
+ * `empty`: the clean fold leaves every index entry as it is, so the pick would stage nothing (Possibly merged).
+ * Decided without storing working files: a working-file side counts as a change.
+ */
+export interface Prepared { outcome: Outcome; writes: g.IndexWrite[]; empty: boolean }
 
 /**
  * Fold `changes` onto the index: per change, base = its before side, ours = the content so far, theirs = its after
@@ -123,16 +127,17 @@ export async function simulate(t: Target, changes: FileChange[], prepare: boolea
             else state.set(p, { blob: m });
         }
     }
-    if (conflicts.size) return { outcome: { kind: "conflicts", files: [...conflicts] }, writes: [] };
+    if (conflicts.size) return { outcome: { kind: "conflicts", files: [...conflicts] }, writes: [], empty: false };
+    const empty = [...state].every(([p, s]) => (s === null ? !t.index.has(p) : "blob" in s && s.blob === t.index.get(p)?.blob));
     const writes: g.IndexWrite[] = [];
     if (prepare) for (const [p, s] of state) {
         const entry = t.index.get(p);
         if (s === null) { if (entry) writes.push({ path: p, remove: true }); continue; }
         const blob = await blobOf(p, s);
-        if (blob === null) return { outcome: { kind: "conflicts", files: [p] }, writes: [] };
+        if (blob === null) return { outcome: { kind: "conflicts", files: [p] }, writes: [], empty: false };
         if (blob !== entry?.blob) writes.push({ path: p, mode: entry?.mode ?? changes.find(c => c.path === p)!.mode, blob });
     }
-    return { outcome: { kind: "clean" }, writes };
+    return { outcome: { kind: "clean" }, writes, empty };
 }
 
 /** Write the prepared entries in one step. The caller has already confirmed any dialog. */

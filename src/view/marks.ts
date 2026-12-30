@@ -19,7 +19,7 @@ const CONFLICTS: Mark = { text: "Conflicts", color: "worktrack.conflict" };
 /**
  * `trees`: HEAD tree of every worktree. A step or Local changes row is possibly merged when, for every file, the
  * window's index (HEAD plus what is staged), the window's HEAD or the row's own worktree's HEAD holds its change.
- * Commits never are (spec); Current is Editing anyway.
+ * Commits never are by that test (spec); Current is Editing anyway. Any row whose pick would stage nothing is too.
  */
 export async function computeMarks(roots: Row[], t: Target, isClosed: (id: RowId) => boolean, staged: Set<RowId>,
     trees: Map<string, Map<RepoPath, Entry>>): Promise<Map<RowId, Mark>> {
@@ -49,7 +49,11 @@ export async function computeMarks(roots: Row[], t: Target, isClosed: (id: RowId
         if (r.editing) m = EDITING;
         else if (ls.length && ls.every(l => staged.has(l.id))) m = STAGED;
         else if (ls.length && (await Promise.all(ls.map(isMerged))).every(Boolean)) m = MERGED;
-        else if (ls.length) m = (await simulate(t, ls.flatMap(l => l.changes), false)).outcome.kind === "clean" ? CLEAN : CONFLICTS;
+        else if (ls.length) {
+            // A clean fold that would stage nothing: the index already holds the row's whole change.
+            const p = await simulate(t, ls.flatMap(l => l.changes), false);
+            m = p.outcome.kind === "conflicts" ? CONFLICTS : p.empty ? MERGED : CLEAN;
+        }
         marks.set(r.id, closed ? { text: [m.text, "Closed"].filter(Boolean).join(" · "), color: m.color, closed } : m);
     };
     await Promise.all(roots.map(visit));
