@@ -57,15 +57,19 @@ The mark of a row tells you what happens when you pick it: it applies cleanly, i
 
 ## Specification
 
-The behavior is specified as a [Plandown](Plandown/) folder. A feature is something you can do or see, a behavior tells how a feature acts in one situation, and a convention is a rule that holds across features.
+The behavior is specified as a [Plandown](Plandown/) folder. A feature is something you can do or see, a behavior tells how a feature acts in one situation, and a convention is a rule that holds across features. A design explains how one of them is implemented, and why.
+
+Every task has a `done` property. It tells whether the task's own text is implemented; each subtask has its own.
 
 | Topic                                       | File                                              |
 |---------------------------------------------|---------------------------------------------------|
 | Layout, grouping and navigation             | [work-view.md](Plandown/work-view.md)             |
 | Steps, Current, local changes and gone work | [claude-timeline.md](Plandown/claude-timeline.md) |
+| Splitting a prompt into steps               | [prompt-steps.md](Plandown/prompt-steps.md)       |
 | Staging work                                | [pick.md](Plandown/pick.md)                       |
 | Hiding work                                 | [close.md](Plandown/close.md)                     |
 | Jumping to a session or worktree            | [show.md](Plandown/show.md)                       |
 | Rules that apply everywhere                 | [conventions.md](Plandown/conventions.md)         |
+| How parts are implemented, and why          | [design/](Plandown/design/)                       |
 
 The constraints on any implementation, and the failures they come from, are in [pitfalls.md](pitfalls.md).

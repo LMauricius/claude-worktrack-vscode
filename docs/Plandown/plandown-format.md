@@ -1,3 +1,11 @@
+# [*] Properties of every type
+    $meta:
+      roles:
+        done: done
+    done:
+      type: boolean
+      description: The task's own text is implemented. Subtasks have their own done property.
+
 # [Feature] Something the user can do or see
 
 Follows:
@@ -12,3 +20,10 @@ Follows:
 
 Follows:
 - [Convention] Applies to
+
+# [Design] How a feature, behavior or convention is implemented, and why
+
+Implements:
+- [Feature] Implemented by
+- [Behavior] Implemented by
+- [Convention] Implemented by

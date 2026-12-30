@@ -1,4 +1,5 @@
 # [Feature] Pick
+    done: true
 
 The one command for taking work: a commit, a step, Current, local changes, gone work, or a group of rows. It stages the change in the index of the current window's worktree.
 
@@ -12,12 +13,14 @@ Follows:
 - [Convention] One command, one behavior
 
 ## [Behavior] Picking a group
+    done: true
 
 - A session, prompt, unit of work or worktree is picked as one change.
 - Gone work and closed rows are left out of a group. Pick gone work row by row.
 - Picking a worktree includes its commits and its local changes. Picking the window's own worktree skips the commits, since they are already there.
 
 ## [Behavior] Picking work that needs earlier work
+    done: false
 
 When the picked change builds on work that is not staged, a dialog lists that work. You choose one of the following:
 
@@ -25,6 +28,7 @@ When the picked change builds on work that is not staged, a dialog lists that wo
 - **Apply Only This** stages the picked change alone. The earlier work is not marked as staged.
 
 ## [Behavior] Picked work is marked Staged
+    done: true
 
 - Once a pick has put a row into the index, that row is marked **Staged**. A picked group marks every row it staged, and **Stage All** also marks the earlier work.
 - Only a pick sets the mark. Work that you stage by hand is not marked **Staged**; once the index holds it, it is marked **Possibly merged** instead.
@@ -37,6 +41,7 @@ Follows:
 - [Convention] Marks predict the pick
 
 ## [Behavior] Picking work that conflicts
+    done: false
 
 A dialog lists the conflicting files. You choose one of the following:
 
@@ -44,6 +49,7 @@ A dialog lists the conflicting files. You choose one of the following:
 - Cancel, which changes nothing.
 
 ## [Behavior] Picking work that is not on disk
+    done: true
 
 Commits, work from other worktrees and gone work are staged, but they are not written to your files. For these files, the editor therefore also shows an unstaged change that undoes the pick.
 
