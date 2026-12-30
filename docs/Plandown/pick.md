@@ -31,6 +31,18 @@ A pick that takes several rows applies their changes file by file. For each file
 Follows:
 - [Convention] Marks predict the pick
 
+## [Behavior] Picking one session's rows in order
+    done: false
+
+When one session made all of a worktree's listed work, picking its rows one by one, from top to bottom, never conflicts. Each row's change starts where the rows above it left the file, so every pick applies onto what the earlier picks staged.
+
+- This holds for every kind of row: commits, steps, Unrecorded changes and Local changes, whichever tool made the change.
+- Work that leaves the list as finished is held by the window's branch, so no later row depends on it.
+- A row marked **Staged** or **Possibly merged** can be skipped, since the index already holds its change.
+
+Follows:
+- [Convention] Marks predict the pick
+
 ## [Behavior] Picking work that needs earlier work
     done: false
 

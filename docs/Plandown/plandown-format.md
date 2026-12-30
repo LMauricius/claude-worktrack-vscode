@@ -27,3 +27,12 @@ Implements:
 - [Feature] Implemented by
 - [Behavior] Implemented by
 - [Convention] Implemented by
+
+# [Bug] Behavior that differs from the specification; done once it is fixed
+    $meta:
+      color: '#c0392b'
+
+Breaks:
+- [Feature] Broken by
+- [Behavior] Broken by
+- [Convention] Broken by
