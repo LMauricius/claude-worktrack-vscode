@@ -19,6 +19,18 @@ Follows:
 - Gone work and closed rows are left out of a group. Pick gone work row by row.
 - Picking a worktree includes its commits and its local changes. Picking the window's own worktree skips the commits, since they are already there.
 
+## [Behavior] Changes apply in the order they were made
+    done: false
+
+A pick that takes several rows applies their changes file by file. For each file, the changes are applied in the order of their first edit, whichever session made them. Each change then lands on the content it was made on.
+
+- This matters when sessions ran at the same time. A session that started earlier can contain edits that build on a later session's edits of the same file. Ordered by session, such a pick would conflict.
+- The order of the rows in the view stays the same. Only the order in which a pick applies the changes follows the edits.
+- Commits still come first and local changes last.
+
+Follows:
+- [Convention] Marks predict the pick
+
 ## [Behavior] Picking work that needs earlier work
     done: false
 
