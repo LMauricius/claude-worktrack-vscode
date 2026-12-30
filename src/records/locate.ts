@@ -37,6 +37,19 @@ export async function subagentTranscripts(transcript: string): Promise<string[]>
     return (await fs.readdir(dir).catch(() => [] as string[])).filter(f => f.endsWith(".jsonl")).map(f => path.join(dir, f));
 }
 
+/**
+ * A subagent's task description, from `<agent>.meta.json` next to its transcript, or undefined.
+ * Why: it names the subagent's edits made before its first text.
+ */
+export async function agentDescription(transcript: string): Promise<string | undefined> {
+    try {
+        const d = JSON.parse(await fs.readFile(transcript.slice(0, -6) + ".meta.json", "utf8"));
+        return typeof d?.description === "string" ? d.description.slice(0, 2000) : undefined;
+    } catch {
+        return undefined;
+    }
+}
+
 /** Backup file of a checkpoint, or undefined when the name could escape the checkpoint dir. */
 export function backupPath(session: string, name: string): string | undefined {
     return /^[0-9a-f]+@v\d+$/.test(name) ? path.join(claudeHome(), "file-history", session, name) : undefined;

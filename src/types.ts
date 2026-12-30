@@ -41,7 +41,7 @@ export type Outcome =
     | { kind: "clean" }
     | { kind: "conflicts"; files: RepoPath[] };
 
-export type RowKind = "worktree" | "commit" | "session" | "step" | "current" | "local" | "file";
+export type RowKind = "worktree" | "commit" | "session" | "prompt" | "step" | "current" | "local" | "file";
 
 /** Node of the work tree. Groups hold children; leaves (commit, step, current, local) hold changes. */
 export interface Row {
@@ -56,7 +56,7 @@ export interface Row {
     changes: FileChange[];
     children: Row[];
     editing: boolean;
-    /** Fold order of leaves in a group pick: commits, then steps by checkpoint time, then local changes. */
+    /** Fold order of leaves in a group pick: commits, then steps by first edit, then local changes. */
     order: number;
     /** Text before the mark (a worktree's branch). */
     description?: string;

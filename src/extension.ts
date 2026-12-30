@@ -1,11 +1,13 @@
 import * as path from "path";
 import * as vscode from "vscode";
 import { git, indexMatchesHead, listWorktrees, mainBranch, readTree } from "./git/git";
+import { blobStore } from "./model/blobs";
 import { rebuildSession } from "./model/rebuild";
 import { buildTimeline } from "./model/timeline";
 import { target } from "./pick/engine";
 import { busySessions, claudeHome, transcripts } from "./records/locate";
 import { Store } from "./state/store";
+import { samePath, within } from "./util/paths";
 import { registerCommands } from "./view/commands";
 import { BlobContent, SCHEME } from "./view/content";
 import { computeMarks, MarkDecorations } from "./view/marks";
@@ -45,8 +47,7 @@ export function activate(ctx: vscode.ExtensionContext): void {
             const [dir, glob] = k.split("\0") as [string, string];
             const w = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(vscode.Uri.file(dir), glob));
             const on = (u: vscode.Uri) => {
-                const r = path.relative(common, u.fsPath);
-                if (r.startsWith(".." + path.sep) || path.isAbsolute(r) || GIT_STATE.test(r)) schedule();
+                if (!within(common, u.fsPath) || GIT_STATE.test(path.relative(common, u.fsPath))) schedule();
             };
             w.onDidChange(on); w.onDidCreate(on); w.onDidDelete(on);
             watchers.set(k, w);
@@ -62,7 +63,7 @@ export function activate(ctx: vscode.ExtensionContext): void {
         const top = await git(folder.uri.fsPath, ["rev-parse", "--show-toplevel"], { ok: [0, 128] });
         if (top.code) { view.message = "Open a folder inside a git repository."; return; }
         const worktrees = (await listWorktrees(folder.uri.fsPath)).filter(w => !/^0+$/.test(w.head)); // unborn HEAD: nothing to measure
-        const me = worktrees.find(w => w.path === top.out.toString().trim());
+        const me = worktrees.find(w => samePath(w.path, top.out.toString().trim()));
         if (!me) { view.message = "This worktree has no commit yet."; return; }
         window = me.path;
         common = path.resolve(me.path, (await git(me.path, ["rev-parse", "--git-common-dir"])).out.toString().trim());
@@ -76,10 +77,11 @@ export function activate(ctx: vscode.ExtensionContext): void {
 
         const cfg = vscode.workspace.getConfiguration("worktrack");
         const [main, busy, files] = await Promise.all([mainBranch(me.path, cfg.get("mainBranch", "")), busySessions(), transcripts(worktrees.map(w => w.path))]);
-        const inside = (p: string | undefined) => !!p && worktrees.some(w => p === w.path || p.startsWith(w.path + path.sep));
-        const sessions = (await Promise.all(files.map(f => rebuildSession(f, busy.has(path.basename(f, ".jsonl"))))))
-            .filter(s => inside(s.transcript.cwd) && s.steps.length) // the lossy dir name only nominated it
-            .map(s => s.steps)
+        const inside = (p: string | undefined) => !!p && worktrees.some(w => within(w.path, p));
+        const blobs = blobStore(worktrees);
+        const sessions = (await Promise.all(files.map(f => rebuildSession(f, busy.has(path.basename(f, ".jsonl")), blobs))))
+            .filter(s => inside(s.transcript.cwd) && s.prompts.length) // the lossy dir name only nominated it
+            .map(s => s.prompts)
             .sort((a, b) => Date.parse(a[0]!.time) - Date.parse(b[0]!.time));
 
         if (await indexMatchesHead(me.path)) await store.clearStaged(me.path);
