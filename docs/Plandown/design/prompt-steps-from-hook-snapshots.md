@@ -1,0 +1,187 @@
+# [Design] Prompt steps from hook snapshots
+    done: false
+
+How exact file states are recorded around every tool call that can change files, and how they replace the replay of recorded edits. It extends [Design] Prompt steps from recorded edits and [Design] Shell edits in steps. Everything not named here stays as those designs describe.
+
+The records that Claude Code writes are incomplete. A shell command may change files without a `bashEditDiff`, most files that only shell commands touch have no backup, and a deletion's hunks do not tell whether the file ended with a newline. Hooks that snapshot the worktree before and after each call close all three gaps: every change is known as two blobs, so nothing needs to be undone or derived.
+
+Implements:
+- [Behavior] Shell edits
+- [Behavior] Unrecorded changes
+
+## Records
+
+A snapshot is the tree of a worktree's tracked and untracked files at one moment, taken by `git add -A` into a private index and `git write-tree`. Ignored files are not part of it, which matches the view.
+
+Each session keeps its own store in the repository's common git directory, so that all worktrees share it:
+
+| Path | Content |
+|---|---|
+| `<common>/worktrack/<session>/objects/` | Object database of the snapshots. Its alternate is `<common>/objects`, so only new blobs and trees are written. |
+| `<common>/worktrack/<session>/index` | The private index. It is only a stat cache; its content never matters. |
+| `<common>/worktrack/<session>/log` | One line per snapshot: `pre <call> <tree>` or `post <call> <tree>`, in snapshot order. |
+| `<common>/worktrack/<session>/lock/` | A directory that exists while a hook takes a snapshot. |
+
+Git ignores unknown directories inside the git directory. The store creates no refs, so it changes nothing that git commands show. Garbage collection never touches it, since it is not the repository's object database.
+
+## Decisions
+
+| Topic | Choice |
+|---|---|
+| Installation | A command of the extension writes the hooks into Claude Code's user settings (`settings.json` in `CLAUDE_CONFIG_DIR`, or `~/.claude`), after a dialog that says what the hooks do and store. A second command removes them. This is the one exception to [Convention] Read-only records, and the convention states it. |
+| Hooked events | `PreToolUse` and `PostToolUse`, plus `PostToolUseFailure` where Claude Code offers it. Prompt and stop events add nothing: every change between two calls is foreign work, wherever it falls between them. |
+| Hooked tools | The matcher `^(Bash\|Edit\|Write\|MultiEdit\|NotebookEdit\|mcp__.*)$`. Read-only tools are left out, since they are the most frequent calls. `Agent` and `Task` are left out too: a call spanning a whole subagent would overlap every call of that subagent. A tool outside the list that changes files leaves its change in a foreign interval, where it is listed as Unrecorded changes. |
+| Hook script | A POSIX `sh` script that needs only `git`, `sed` and `mkdir`. The extension ships it and copies it to its global storage on activation, so the path in the settings survives updates. |
+| Snapshotted worktree | The worktree that contains `CLAUDE_PROJECT_DIR`. It stays fixed for the whole session, while the Bash tool's working directory may move. Files outside it keep the replay. |
+| First snapshot of a session | Its private index starts as a copy of the worktree's own index. `git add -A` then only checks file stats instead of hashing every file. When the copy fails, the index starts empty. |
+| Concurrency | The `lock/` directory serializes the hooks of one session (parallel calls, subagents). A snapshot and its log line are written under the lock, so the log order is the snapshot order. A hook that waits longer than 2 seconds gives up and writes nothing. A lock older than one minute is stale and is removed. |
+| Failure | The script always exits 0 and prints nothing, so it never blocks or alters a call. Git's output goes to `/dev/null`. Since the hook holds the session lock, an `index.lock` left by a killed hook is stale and is removed first. |
+| Input | `session_id` and `tool_use_id` are taken from the hook's JSON input with `sed`. Quotes inside JSON strings are escaped, so the patterns only match the structure. Both values are checked against strict patterns before they become part of a path. |
+| Interval | The span between two consecutive snapshots of a session. Its owner is the set of calls open during it. A call is open from its `pre` line to its `post` line. A call without a `post` line (denied, blocked or interrupted) is open only during the interval right after its `pre` line. |
+| Owner | No open call: foreign work (by hand, a background command, another session). One open call: that call. Several calls of one step: that step. Several calls of different steps: an Unrecorded changes row whose note names those steps. |
+| Coverage | A prompt is built from snapshots when every hooked call of the prompt (main and subagent transcripts) has a `pre` line, and every call without a `post` line left its interval unchanged. Otherwise the prompt keeps the replay of recorded edits. |
+| Precedence | In a covered prompt, snapshots replace every recorded payload: `bashEditDiff`, Edit hunks and Write contents. The payloads are not read. |
+| Foreign intervals | Inside a covered prompt, they form Unrecorded changes rows. All foreign intervals after the same step form one row, placed right after that step; those before the first step are placed at the prompt's start. The intervals after the prompt's last call form the row that closes the prompt, as before. |
+| Single candidate | It still applies to the foreign rows of a covered prompt. The candidates are the background Bash calls; unavailable diffs no longer occur. |
+| Blobs | Snapshot blobs are copied into `<common>/objects` before the model uses their ids. A staged blob must never live only in the store, since the store may be deleted later. The copy reads with the store as an alternate and writes without it; otherwise git would find the object in the alternate and skip the write. |
+| Retention | The extension deletes a session's store once the session's transcript no longer exists. Removing the hooks keeps the stores. |
+
+## Flow
+
+### Hook
+
+```mermaid
+sequenceDiagram
+    participant C as Claude Code
+    participant H as snapshot.sh
+    participant G as git
+    C->>H: PreToolUse (JSON on stdin)
+    H->>H: read session_id, tool_use_id; check them
+    H->>H: take lock/
+    H->>G: add -A, write-tree (private index, store objects)
+    G-->>H: tree id
+    H->>H: append "pre call tree" to log; release lock/
+    H-->>C: exit 0, no output
+    C->>C: run the tool
+    C->>H: PostToolUse
+    H->>G: same snapshot
+    H->>H: append "post call tree"
+```
+
+### Extension
+
+```mermaid
+flowchart TD
+    S[scanTranscript: also the ids of hooked calls] --> L[readSnapshots: log lines since the last read]
+    L --> I[intervals: owner of each span between snapshots]
+    I --> V{prompt covered?}
+    V -->|no| R[replay of recorded edits, unchanged]
+    V -->|yes| D[diff-tree --stdin: changed files per interval]
+    D --> B[copy the used blobs into the repository]
+    B --> G[runs per owner, as blob ids]
+    G --> M[segmentation, unchanged]
+    R --> M
+    M --> P[PromptRec]
+```
+
+## Data model
+
+### `hooks/snapshot.sh` (new)
+
+```sh
+#!/bin/sh
+# Snapshot the session's worktree before or after a tool call. $1: pre or post.
+# Never fails and never prints: a hook's exit code and output could change the call.
+
+# 1. Input: session_id and tool_use_id from the JSON on stdin; leave unless both match their patterns.
+# 2. Worktree: the top of CLAUDE_PROJECT_DIR and its common git directory; leave outside a repository.
+#    Clear GIT_DIR, GIT_WORK_TREE, GIT_INDEX_FILE and GIT_OBJECT_DIRECTORY inherited from Claude Code.
+# 3. Lock: mkdir lock/, retrying for up to 2 seconds; remove it first when it is older than a minute.
+# 4. Snapshot: remove a stale index.lock; seed the index on first use; add -A and write-tree with
+#    GIT_INDEX_FILE, GIT_OBJECT_DIRECTORY and GIT_ALTERNATE_OBJECT_DIRECTORIES set to the store.
+# 5. Log: append "$1 <call> <tree>" only when the snapshot succeeded; release the lock.
+```
+
+### `hooks/install.ts` (new)
+
+```ts
+/** Whether the user settings hold our hooks, and whether they point at the current script. */
+export async function hookState(): Promise<"absent" | "installed" | "outdated"> {}
+
+/**
+ * Add our hook entries to the user settings, keeping every other key and hook. They are recognized by the script path.
+ * Refuses when the settings do not parse. Writes a temporary file and renames it; when the settings changed since
+ * they were read, it reads them again and retries once.
+ */
+export async function installHooks(script: string): Promise<void> {}
+
+/** Remove our hook entries, the same way. */
+export async function removeHooks(): Promise<void> {}
+```
+
+### `records/snapshots.ts` (new)
+
+```ts
+/** One log line. */
+export interface Snapshot { at: "pre" | "post"; call: string; tree: string }
+
+/** The store of a session. */
+export function storeDir(common: string, session: string): string {}
+
+/**
+ * Log lines from byte `from` on, and where the next read starts. A last line without its newline is left for later,
+ * since a hook may still be writing it. Lines that do not match the format are skipped.
+ */
+export async function readSnapshots(common: string, session: string, from: number): Promise<{ snaps: Snapshot[]; next: number }> {}
+```
+
+### `records/transcript.ts`
+
+```ts
+export interface Transcript {
+    // ...unchanged fields
+    /** tool_use ids of calls that the hook matcher covers, with their byte offsets, in transcript order. */
+    hooked: { call: string; offset: number }[];
+}
+```
+
+The scan gains one branch: a tool_use block whose name matches the hook matcher keeps its id and offset. The id gives a call's step key through the existing tagging, so snapshots need no times.
+
+### `model/snapshots.ts` (new)
+
+```ts
+/** A span between two consecutive snapshots. calls: the calls open during it; unknown: a call without post changed something. */
+export interface Interval { before: string; after: string; calls: string[]; unknown: boolean }
+
+/** Intervals of a session's log, by the rules in Decisions. Pure. */
+export function intervals(snaps: Snapshot[]): Interval[] {}
+
+/**
+ * Changed files of each interval, by one `git diff-tree -r -z --stdin` over all of them, with the store as alternate.
+ * Intervals with equal trees are skipped without git.
+ */
+export async function changes(cwd: string, store: string, spans: Interval[]): Promise<Map<RepoPath, { span: number; from: BlobId | null; to: BlobId | null }[]>> {}
+```
+
+### `model/rebuild.ts`
+
+`closedPrompt` and `lastPrompt` check the prompt's coverage first. A covered prompt skips the replay, the anchors and the derived starts for every file inside the snapshotted worktree. Each changed file gets runs straight from its intervals: an interval owned by a call belongs to that call's step, a foreign one to the Unrecorded changes row after the step before it. The runs enter the existing segmentation, so a step that owns runs on both sides of another owner is handled like two steps that edit one file in turn.
+
+The live prompt reads the log incrementally, like the transcript. An open call's change ends at the disk, so the Current step behaves as before.
+
+## Limits
+
+- Snapshots record what changed, not who changed it. An edit by hand or by another session while a call is open is credited to that call. This is the same gap as interleaved sessions today.
+- A command that writes large files outside `.gitignore` makes every later snapshot hash them, and the store keeps each version. The hook's timeout bounds the time; nothing bounds the size until the store is deleted.
+- Claude Code may apply hooks that were changed outside it only after a restart or a review in its `/hooks` menu. Sessions that were running at installation keep the replay until then.
+- Sessions recorded before the installation keep the replay.
+- On Windows, the hook needs the `sh` of Git for Windows.
+
+## Edits (one thematic diff each)
+
+1. Specification: [Convention] Read-only records gains the hook exception; [Behavior] Shell edits and [Behavior] Unrecorded changes describe covered prompts; a new behavior describes the two commands, their dialog and what the store keeps.
+2. `hooks/snapshot.sh`.
+3. `hooks/install.ts`, the two commands in `package.json` and `extension.ts`, and the copy of the script on activation.
+4. `records/snapshots.ts` and the `hooked` calls in `records/transcript.ts`.
+5. `model/snapshots.ts`, the coverage check and the runs from intervals in `model/rebuild.ts`, and the blob copy in `model/blobs.ts`.
+6. Retention of the stores, and the done properties of this design and the behaviors.
