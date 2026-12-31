@@ -97,15 +97,16 @@ export async function mainBranch(cwd: string, setting: string): Promise<string |
 
 // --- Commits ---
 
-export interface CommitInfo { sha: string; subject: string; claude: boolean }
+/** `time`: committer time (unix seconds), compared like the commit times of historyStates. */
+export interface CommitInfo { sha: string; subject: string; claude: boolean; time: number }
 
 /** Non-merge commits on `head` missing from `main`, oldest first. Optionally hides patches main already has. */
 export async function unmergedCommits(cwd: string, main: string, head: string, hideCherryPicked: boolean): Promise<CommitInfo[]> {
     const range = hideCherryPicked ? ["--cherry-pick", "--right-only", `${main}...${head}`] : [`${main}..${head}`];
-    const out = (await git(cwd, ["log", "-z", "--reverse", "--no-merges", "--format=%H%x01%s%x01%b", ...range, "--"])).out;
+    const out = (await git(cwd, ["log", "-z", "--reverse", "--no-merges", "--format=%H%x01%ct%x01%s%x01%b", ...range, "--"])).out;
     return fields(out).map(rec => {
-        const [sha = "", subject = "", body = ""] = rec.split("\x01");
-        return { sha, subject, claude: /noreply@anthropic\.com/i.test(body) };
+        const [sha = "", time = "", subject = "", body = ""] = rec.split("\x01");
+        return { sha, subject, claude: /noreply@anthropic\.com/i.test(body), time: Number(time) };
     });
 }
 
@@ -212,26 +213,88 @@ export async function ignored(cwd: string, paths: RepoPath[]): Promise<Set<RepoP
     return new Set(fields(r.out));
 }
 
+// --- Line ends ---
+
+/**
+ * How content at a path is hashed so that it matches what git stages there:
+ * - "filter": clean filters and end-of-line conversion of the path (`--path`), the usual case;
+ * - "autocrlf": the same with `core.autocrlf=false`, which keeps clean filters;
+ * - "raw": no conversion at all (`--no-filters`).
+ * Why: when the conversion is automatic (`text=auto`, or `core.autocrlf` without a `text` or `eol` attribute) and the
+ * index entry already holds a CR, git leaves line ends alone (convert.c, `has_crlf_in_index`). `hash-object` reads no
+ * index, so it converts anyway, and an unchanged CRLF file would hash to another blob than HEAD.
+ */
+export type EolMode = "filter" | "autocrlf" | "raw";
+
+/** Hash mode per path of one worktree, judged against one reading of its index. Create one per refresh or pick. */
+export interface Eol { mode(path: RepoPath): Promise<EolMode> }
+
+/** Whether a blob holds a CR. Blobs are immutable: cached by id. */
+const crBlobs = new Lru<BlobId, Promise<boolean>>(20_000);
+
+export function eolRules(cwd: string, index?: Map<RepoPath, Entry>): Eol {
+    const modes = new Map<RepoPath, Promise<EolMode>>();
+    let entries: Promise<Map<RepoPath, Entry>> | undefined = index && Promise.resolve(index);
+    let autocrlf: Promise<boolean> | undefined;
+    const judge = async (path: RepoPath): Promise<EolMode> => {
+        const entry = (await (entries ??= readIndex(cwd))).get(path);
+        if (!entry || entry.conflicted) return "filter";
+        let cr = crBlobs.get(entry.blob);
+        if (!cr) crBlobs.set(entry.blob, (cr = readBlob(cwd, entry.blob).then(b => b.includes(13))));
+        if (!(await cr)) return "filter";
+        // check-attr -z prints "path\0attr\0value\0" per attribute, in the order asked.
+        const f = fields((await git(cwd, ["check-attr", "-z", "text", "eol", "filter", "ident", "working-tree-encoding", "--", path])).out);
+        const [textAttr, eol, filter, ident, encoding] = [2, 5, 8, 11, 14].map(i => f[i]);
+        if (textAttr === "auto") {
+            // Known issue: a clean filter, ident or encoding with a CR index entry cannot be matched by flags.
+            return [filter, ident, encoding].every(v => v === "unspecified") ? "raw" : "filter";
+        }
+        if (textAttr !== "unspecified" || eol !== "unspecified") return "filter";
+        autocrlf ??= text(cwd, ["config", "--get", "core.autocrlf"], [0, 1]).then(v => /^(true|input|yes|on|1)$/i.test(v));
+        return (await autocrlf) ? "autocrlf" : "filter";
+    };
+    return {
+        mode(path) {
+            let m = modes.get(path);
+            if (!m) modes.set(path, (m = judge(path)));
+            return m;
+        },
+    };
+}
+
+/** argv of `hash-object` for content that git would stage at `path` (undefined: each file's own path). */
+function hashArgs(mode: EolMode, path: RepoPath | undefined, write: boolean): string[] {
+    const w = write ? ["-w"] : [];
+    if (mode === "raw") return ["hash-object", ...w, "--no-filters"];
+    return [...(mode === "autocrlf" ? ["-c", "core.autocrlf=false"] : []), "hash-object", ...w, ...(path === undefined ? [] : [`--path=${path}`])];
+}
+
 // --- Objects ---
 
 /**
- * Store files as blobs, filtered as if they lived at `path` (clean filters, EOL), so a backup copy hashes
- * exactly like the working file would. One process per path; files of one path share it.
+ * Hash files as if they lived at `path` (see EolMode), so a backup copy hashes exactly like the working file would.
+ * One process per path; files of one path share it. `write` also stores them.
  */
-export async function hashAs(cwd: string, path: RepoPath, files: string[]): Promise<BlobId[]> {
-    return (await text(cwd, ["hash-object", "-w", `--path=${path}`, "--", ...files])).split("\n");
+export async function hashAs(cwd: string, path: RepoPath, files: string[], mode: EolMode, write = true): Promise<BlobId[]> {
+    return (await text(cwd, [...hashArgs(mode, path, write), "--", ...files])).split("\n");
 }
 
-/** Store text as a blob, filtered as if it lived at `path`. */
-export async function hashContent(cwd: string, path: RepoPath, content: string): Promise<BlobId> {
-    return (await git(cwd, ["hash-object", "-w", `--path=${path}`, "--stdin"], { input: content })).out.toString().trim();
+/** Store text as a blob, as if it lived at `path`. */
+export async function hashContent(cwd: string, path: RepoPath, content: string, mode: EolMode): Promise<BlobId> {
+    return (await git(cwd, [...hashArgs(mode, path, true), "--stdin"], { input: content })).out.toString().trim();
 }
 
-/** Hash working files by their own paths (one process). `write` also stores them. */
-export async function hashWorking(cwd: string, paths: RepoPath[], write: boolean): Promise<BlobId[]> {
-    if (!paths.length) return [];
-    const r = await git(cwd, ["hash-object", ...(write ? ["-w"] : []), "--stdin-paths"], { input: paths.join("\n") + "\n" });
-    return r.out.toString().trim().split("\n");
+/** Hash working files by their own paths, one process per mode in use. `write` also stores them. */
+export async function hashWorking(cwd: string, paths: RepoPath[], write: boolean, eol: Eol): Promise<BlobId[]> {
+    const modes = await Promise.all(paths.map(p => eol.mode(p)));
+    const out: BlobId[] = new Array(paths.length);
+    await Promise.all((["filter", "autocrlf", "raw"] as const).map(async mode => {
+        const idx = paths.flatMap((_, i) => (modes[i] === mode ? [i] : []));
+        if (!idx.length) return;
+        const r = await git(cwd, [...hashArgs(mode, undefined, write), "--stdin-paths"], { input: idx.map(i => paths[i]).join("\n") + "\n" });
+        r.out.toString().trim().split("\n").forEach((id, k) => (out[idx[k]!] = id));
+    }));
+    return out;
 }
 
 /** Empty blob id per repo (sha1 or sha256), stored so merges can use it as a missing side. */

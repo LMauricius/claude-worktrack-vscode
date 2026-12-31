@@ -1,6 +1,6 @@
 import * as path from "path";
 import * as vscode from "vscode";
-import { git, indexMatchesHead, listWorktrees, mainBranch, readTree } from "./git/git";
+import { eolRules, git, indexMatchesHead, listWorktrees, mainBranch, readTree, type Eol } from "./git/git";
 import { blobStore } from "./model/blobs";
 import { rebuildSession } from "./model/rebuild";
 import { buildTimeline } from "./model/timeline";
@@ -78,7 +78,11 @@ export function activate(ctx: vscode.ExtensionContext): void {
         const cfg = vscode.workspace.getConfiguration("worktrack");
         const [main, busy, files] = await Promise.all([mainBranch(me.path, cfg.get("mainBranch", "")), busySessions(), transcripts(worktrees.map(w => w.path))]);
         const inside = (p: string | undefined) => !!p && worktrees.some(w => within(w.path, p));
-        const blobs = blobStore(worktrees);
+        // One index reading per worktree and refresh: the window's comes with the pick target, so marks and hashes agree.
+        const t = await target(me.path);
+        const eols = new Map<string, Eol>([[me.path, t.eol]]);
+        const eol = (wt: string): Eol => { let e = eols.get(wt); if (!e) eols.set(wt, (e = eolRules(wt))); return e; };
+        const blobs = blobStore(worktrees, eol);
         const sessions = (await Promise.all(files.map(f => rebuildSession(f, busy.has(path.basename(f, ".jsonl")), blobs))))
             .filter(s => inside(s.transcript.cwd) && s.prompts.length) // the lossy dir name only nominated it
             .map(s => s.prompts)
@@ -86,11 +90,8 @@ export function activate(ctx: vscode.ExtensionContext): void {
 
         if (await indexMatchesHead(me.path)) await store.clearStaged(me.path);
         const showClosed = store.showClosed;
-        const [rows, t] = await Promise.all([
-            buildTimeline({ worktrees, main, hideCherryPicked: cfg.get("hideCherryPicked", true), sessions, isClosed: store.isClosed, showClosed }),
-            target(me.path),
-        ]);
         const trees = new Map(await Promise.all(worktrees.map(async w => [w.path, await readTree(w.path, w.head)] as const)));
+        const rows = await buildTimeline({ worktrees, window: me.path, trees, main, hideCherryPicked: cfg.get("hideCherryPicked", true), sessions, isClosed: store.isClosed, showClosed, eol });
         const m = await computeMarks(rows, t, store.isClosed, store.staged(me.path), trees);
         content.worktrees = new Set(worktrees.map(w => w.path));
         tree.update(rows, m, me.path);

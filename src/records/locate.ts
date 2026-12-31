@@ -56,12 +56,13 @@ export function backupPath(session: string, name: string): string | undefined {
 }
 
 /**
- * Newest backup of each file in a session's checkpoint dir, if made at or after `since` (ms).
- * Why: a prompt's checkpoint line lists the files it tracked only once the prompt ends, while the backups exist as
- * soon as a file is first edited. Backups are named `<first 16 hex of sha256(absolute path)>@v<version>`.
+ * Newest backup of each file in a session's checkpoint dir, if made at or after `since` (ms), with its mtime as its
+ * time (backups are written once). Why: a prompt's checkpoint line lists the files it tracked only once the prompt
+ * ends, while the backups exist as soon as a file is first edited. Backups are named
+ * `<first 16 hex of sha256(absolute path)>@v<version>`.
  */
-export async function latestBackups(session: string, files: string[], since: number): Promise<Map<string, string>> {
-    const found = new Map<string, string>();
+export async function latestBackups(session: string, files: string[], since: number): Promise<Map<string, { backup: string; time: string }>> {
+    const found = new Map<string, { backup: string; time: string }>();
     if (!files.length) return found;
     const names = await fs.readdir(path.join(claudeHome(), "file-history", session)).catch(() => [] as string[]);
     for (const file of files) {
@@ -70,7 +71,7 @@ export async function latestBackups(session: string, files: string[], since: num
         const name = names.filter(n => n.startsWith(prefix)).sort((a, b) => version(a) - version(b)).pop();
         const abs = name && backupPath(session, name);
         const st = abs ? await fs.stat(abs).catch(() => undefined) : undefined;
-        if (abs && st && st.mtimeMs >= since) found.set(file, abs);
+        if (abs && st && st.mtimeMs >= since) found.set(file, { backup: abs, time: new Date(st.mtimeMs).toISOString() });
     }
     return found;
 }

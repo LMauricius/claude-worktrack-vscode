@@ -58,6 +58,7 @@ When the picked change builds on work that is not staged, a dialog lists that wo
 - Only a pick sets the mark. Work that you stage by hand is not marked **Staged**; once the index holds it, it is marked **Possibly merged** instead.
 - The mark is all that changes. The row stays listed, in its place.
 - The mark tells about the index of the window's worktree. A window on another worktree shows its own marks.
+- The mark holds only while the row shows the change that was picked. When Claude goes on editing a picked **Current**, the row loses the mark once its change grows, and it shows its outcome again.
 - Every **Staged** mark is removed at the moment the index becomes empty (nothing is staged any more), whether through a commit or through unstaging. Until then the marks stay, even when you unstage a part by hand.
 - A staged row can be picked again. The pick runs as on any other row, so it restores a part that was unstaged by hand.
 

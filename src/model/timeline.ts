@@ -1,7 +1,7 @@
 import { promises as fs } from "fs";
 import * as path from "path";
 import * as g from "../git/git";
-import type { BlobId, FileChange, Row, RowKind, Worktree } from "../types";
+import type { BlobId, FileChange, RepoPath, Row, RowKind, Worktree } from "../types";
 import { Lru } from "../util/lru";
 import { statKey } from "../util/stat";
 import { owner } from "./blobs";
@@ -15,30 +15,39 @@ import type { PromptRec, StepRec } from "./rebuild";
 
 export interface Inputs {
     worktrees: Worktree[];
+    /** The window's worktree (one of `worktrees`): only what its branch reaches proves work finished. */
+    window: string;
+    /** HEAD tree of every worktree. */
+    trees: Map<string, Map<RepoPath, g.Entry>>;
     main: string | undefined;
     hideCherryPicked: boolean;
     /** Prompts of every session, each list in time order. */
     sessions: PromptRec[][];
     isClosed(id: string): boolean;
     showClosed: boolean;
+    /** Hash mode rules of a worktree for this refresh (see g.EolMode). */
+    eol(worktree: string): g.Eol;
 }
 
 // --- Utilities ---
 
 /** Immutable inputs map to immutable blobs, so these caches never go stale; each is bounded (pitfalls). */
-const diskBlobs = new Lru<string, BlobId>(5_000); // path + stat → blob (not written)
+const diskBlobs = new Lru<string, BlobId>(5_000); // path + hash mode + stat → blob (not written)
 const commitFiles = new Lru<string, FileChange[]>(1_000); // commit id → changes
+const reapplies = new Lru<string, boolean>(5_000); // tip + before + after → whether the change applies to the tip again
 
 /** Blob ids of working files as git would stage them, without storing them. Missing files are left out. */
-async function diskHashes(wt: Worktree, rels: string[]): Promise<Map<string, BlobId>> {
+async function diskHashes(inp: Inputs, wt: Worktree, rels: string[]): Promise<Map<string, BlobId>> {
     const out = new Map<string, BlobId>(), todo: { rel: string; key: string }[] = [];
+    const eol = inp.eol(wt.path);
     for (const rel of new Set(rels)) {
-        const key = await statKey(path.join(wt.path, rel));
+        const stat = await statKey(path.join(wt.path, rel));
+        const key = stat && `${await eol.mode(rel)}\0${stat}`;
         const hit = key && diskBlobs.get(key);
         if (hit) out.set(rel, hit);
         else if (key) todo.push({ rel, key });
     }
-    const ids = await g.hashWorking(wt.path, todo.map(t => t.rel), false);
+    const ids = await g.hashWorking(wt.path, todo.map(t => t.rel), false, eol);
     todo.forEach((t, i) => { diskBlobs.set(t.key, ids[i]!); out.set(t.rel, ids[i]!); });
     return out;
 }
@@ -78,7 +87,11 @@ function push<K, V>(map: Map<K, V[]>, key: K, value: V): void {
 
 // --- Steps: sides to changes ---
 
-interface Change { step: StepRec; wt: Worktree; rel: string; before: BlobId | undefined; after: BlobId | undefined; disk: string | undefined; time: number }
+/** `gap`: the before side is still to be resolved (see Side). `time`: fold order; `since`: the proof bound (ms). */
+interface Change {
+    step: StepRec; wt: Worktree; rel: string; before: BlobId | undefined; after: BlobId | undefined; disk: string | undefined;
+    gap: boolean; time: number; since: number;
+}
 
 /** Map every recorded side to its worktree. A disk side that no longer exists is a deletion. */
 async function changesOf(inp: Inputs): Promise<Change[]> {
@@ -87,7 +100,10 @@ async function changesOf(inp: Inputs): Promise<Change[]> {
         const o = owner(inp.worktrees, abs);
         if (!o || (b && "disk" in b)) continue; // a before side is always recorded
         const onDisk = !!a && "disk" in a && (await statKey(abs)) !== undefined;
-        changes.push({ step, ...o, before: b?.blob, after: a && "blob" in a ? a.blob : undefined, disk: onDisk ? abs : undefined, time: Date.parse(step.time) });
+        changes.push({
+            step, ...o, before: b && "blob" in b ? b.blob : undefined, after: a && "blob" in a ? a.blob : undefined, disk: onDisk ? abs : undefined,
+            gap: !!b && "gap" in b, time: Date.parse(step.time), since: Date.parse(step.since),
+        });
     }
     return changes;
 }
@@ -95,35 +111,117 @@ async function changesOf(inp: Inputs): Promise<Change[]> {
 // --- Finished work ---
 
 /**
- * Drop changes that are proven committed, no-ops and ignored files. A file is proven when a commit of a worktree's
- * branch, made at or after the step's start, holds it byte for byte as the step left it, or when a later step of the
- * same worktree changed it and is proven for it. Current is never proven.
+ * A branch whose commits can prove work: the states its commits produced (`path\0blob`, `path\0-` for a deletion,
+ * each with its newest committer time in seconds) and the tree of its tip.
  */
-async function unfinished(inp: Inputs, changes: Change[]): Promise<Change[]> {
+interface Prover { states: Map<string, number>; tip: Map<RepoPath, g.Entry> }
+
+/**
+ * Provers of the window: its own branch, and the listed commits of each other worktree with that worktree's HEAD as
+ * their tip. Why: a top-down pick stages a listed commit before the steps after it, while a commit that the window
+ * neither has nor lists would leave the later steps of its files without the content they build on.
+ */
+async function provers(inp: Inputs, listed: Listed[], since: number): Promise<Prover[]> {
+    const me = inp.worktrees.find(w => w.path === inp.window)!;
+    const out: Prover[] = [{ states: await g.historyStates(me.path, [me.head], since), tip: inp.trees.get(me.path)! }];
+    inp.worktrees.forEach((w, i) => { if (w !== me && listed[i]!.states.size) out.push({ states: listed[i]!.states, tip: inp.trees.get(w.path)! }); });
+    return out;
+}
+
+/**
+ * Whether a change was taken out of a tip again (reverted): it would apply to the tip cleanly and change it. A tip
+ * that rewrote the change's lines makes it conflict, so later work by hand never counts as a revert.
+ * Why not "the tip holds the state": the tip of a file that kept changing outside the listed steps holds none of
+ * their states, and every such step would come back, conflicting.
+ */
+async function reverted(cwd: string, tip: BlobId | undefined, before: BlobId | undefined, after: BlobId | undefined): Promise<boolean> {
+    if (tip === after) return false;
+    if (after === undefined) return tip !== undefined; // a deletion is undone while the tip has the path
+    if (before === undefined) return tip === undefined; // a creation is undone while the tip lacks the path
+    if (tip === undefined) return false; // deleted later: nothing to apply to
+    const key = `${tip} ${before} ${after}`;
+    let r = reapplies.get(key);
+    if (r === undefined) {
+        const m = await g.mergeBlobs(cwd, tip, before, after);
+        reapplies.set(key, (r = m !== undefined && m !== tip));
+    }
+    return r;
+}
+
+/**
+ * Drop changes that are proven committed, no-ops and ignored files, and resolve the before sides of gaps.
+ * A file is proven (rule 1) when a prover has a commit made at or after the step's `since` that holds it byte for byte
+ * as the step left it, and the prover's tip has not reverted it; or (rule 2) when a later step of the same worktree
+ * changed it and is proven for it. Current is never proven.
+ */
+async function unfinished(inp: Inputs, changes: Change[], listed: Listed[]): Promise<Change[]> {
     if (!changes.length) return [];
-    const since = Math.floor(Math.min(...changes.map(c => c.time)) / 1000);
-    const history = await g.historyStates(inp.worktrees[0]!.path, [...new Set(inp.worktrees.map(w => w.head))], since);
+    const bound = Math.floor(Math.min(...changes.map(c => c.since)) / 1000);
+    const proof = await provers(inp, listed, bound);
     // Disk sides: compare by their current blob.
     const disk = new Map<string, Map<string, BlobId>>();
-    for (const w of inp.worktrees) disk.set(w.path, await diskHashes(w, changes.filter(c => c.wt === w && c.disk).map(c => c.rel)));
+    for (const w of inp.worktrees) disk.set(w.path, await diskHashes(inp, w, changes.filter(c => c.wt === w && c.disk).map(c => c.rel)));
     const afterOf = (c: Change) => (c.disk ? disk.get(c.wt.path)!.get(c.rel) : c.after);
+    // Commit times are whole seconds: a commit in the step's first second counts as newer.
+    // `before` null: no revert test (see the caller). A working-file side is no stored blob to merge: any other tip
+    // state counts as a revert, since the disk then holds work that the tip lacks.
+    const committed = async (c: Change, before: BlobId | undefined | null, after: BlobId | undefined): Promise<boolean> => {
+        for (const p of proof) {
+            const t = p.states.get(`${c.rel}\0${after ?? "-"}`), tip = p.tip.get(c.rel)?.blob;
+            if (t === undefined || t < Math.floor(c.since / 1000)) continue;
+            if (before === null || (c.disk ? tip === after : !(await reverted(inp.window, tip, before, after)))) return true;
+        }
+        return false;
+    };
+    const head = (c: Change) => inp.trees.get(c.wt.path)!.get(c.rel)?.blob;
+    /**
+     * The before side of a kept gap: a state its end was built on, else null (the gap is dropped, so that a pick
+     * conflicts rather than silently undoing a commit). In order:
+     * 1. the end of the kept change before it, unless that is the disk, which already holds the gap's content;
+     * 2. HEAD, when HEAD's state of the file was committed before the change after the gap (older than every listed
+     *    step if the prover has no time for it): the gap's end, read before that change, may then hold it;
+     * 3. the end of the proven change before it. A commit made later may lack the gap's content, and a pick of the
+     *    gap from HEAD would take that commit out again.
+     */
+    const gapBase = (c: Change, prevKept: Change | undefined, prev: Change | undefined, next: Change | undefined): BlobId | undefined | null => {
+        if (prevKept) return prevKept.disk ? null : prevKept.after;
+        const tip = inp.trees.get(c.wt.path)!;
+        const t = proof.find(p => p.tip === tip)?.states.get(`${c.rel}\0${head(c) ?? "-"}`);
+        if (t === undefined || !next || t <= Math.floor(next.time / 1000)) return head(c);
+        return prev && !prev.disk ? prev.after : null;
+    };
 
     const byFile = new Map<string, Change[]>();
     for (const c of changes) {
-        if (afterOf(c) === c.before && !c.step.current) continue; // nothing changed
+        if (!c.gap && afterOf(c) === c.before && !c.step.current) continue; // nothing changed
         push(byFile, `${c.wt.path}\0${c.rel}`, c);
     }
     const keep: Change[] = [];
-    for (const list of byFile.values()) {
+    await Promise.all([...byFile.values()].map(async list => {
         let provenLater = false;
-        for (const c of sortBy(list, c => c.time).reverse()) {
-            // Commit times are whole seconds: a commit in the step's first second counts as newer.
-            const committed = history.get(`${c.rel}\0${afterOf(c) ?? "-"}`);
-            const proven = !c.step.current && (provenLater || (committed !== undefined && committed >= Math.floor(c.time / 1000)));
+        const kept: Change[] = [], prevOf = new Map<Change, Change>();
+        const sorted = sortBy(list, c => c.time);
+        for (let i = sorted.length - 1; i >= 0; i--) {
+            const c = sorted[i]!, prev = sorted[i - 1];
+            if (prev) prevOf.set(c, prev);
+            // A gap's before side for the revert test: the change before it, kept or not. After one that ends at the
+            // disk there is none to merge with, and such a gap is dropped below anyway.
+            const before = !c.gap ? c.before : !prev ? head(c) : prev.disk ? null : prev.after;
+            const proven = !c.step.current && (provenLater || (await committed(c, before, afterOf(c))));
             if (proven) provenLater = true;
-            else keep.push(c);
+            else kept.push(c);
         }
-    }
+        kept.reverse().forEach((c, i) => {
+            if (c.gap) {
+                const base = gapBase(c, kept[i - 1], prevOf.get(c), kept[i + 1]);
+                if (base === null) return;
+                c.before = base;
+                c.gap = false;
+                if (afterOf(c) === c.before) return;
+            }
+            keep.push(c);
+        });
+    }));
     const out: Change[] = [];
     for (const w of inp.worktrees) {
         const mine = keep.filter(c => c.wt === w);
@@ -172,21 +270,30 @@ function prune(inp: Inputs, rows: Row[]): Row[] {
     return out;
 }
 
+/** Listed commits of a worktree: their rows, and the states they produced (as in Prover). */
+interface Listed { rows: Row[]; states: Map<string, number> }
+
 /**
  * Unmerged commits Claude made in a linked worktree, oldest first. The main worktree's commits and a person's commits
  * are left out: the git graph already shows them, and listing them repeats the prompts they were made from.
  */
-async function commitRows(inp: Inputs, wt: Worktree): Promise<Row[]> {
-    if (!inp.main || wt.isMain) return [];
+async function commitRows(inp: Inputs, wt: Worktree): Promise<Listed> {
+    const states = new Map<string, number>();
+    if (!inp.main || wt.isMain) return { rows: [], states };
     const list = (await g.unmergedCommits(wt.path, inp.main, wt.head, inp.hideCherryPicked)).filter(c => c.claude);
-    return Promise.all(list.map(async (c, i) => {
+    const rows = await Promise.all(list.map(async (c, i) => {
         let changes = commitFiles.get(c.sha);
         if (!changes) commitFiles.set(c.sha, (changes = await g.commitChanges(wt.path, c.sha)));
+        for (const f of changes) {
+            const k = `${f.path}\0${f.after ?? "-"}`;
+            states.set(k, Math.max(states.get(k) ?? 0, c.time));
+        }
         // Keyed by worktree too: two worktrees can share an unmerged commit, and tree ids must be unique.
         return withFiles(row("commit", `c:${wt.path}:${c.sha}`, c.subject, wt.path, {
             tooltip: `${c.sha.slice(0, 10)} ${c.subject}`, origin: "claude", changes, order: -1e15 + i,
         }));
     }));
+    return { rows, states };
 }
 
 const clip = (text: string): string => (text.length > 1000 ? text.slice(0, 1000) + "…" : text);
@@ -235,14 +342,14 @@ function sessionRows(inp: Inputs, wt: Worktree, changes: Change[]): Row[] {
  * Local changes: every working file that differs from what Claude's newest listed step left (or from HEAD when no step
  * touched it). Files whose newest step ends at the disk have nothing left over.
  */
-async function localRow(wt: Worktree, changes: Change[]): Promise<Row> {
+async function localRow(inp: Inputs, wt: Worktree, changes: Change[]): Promise<Row> {
     const [listed, tree] = await Promise.all([g.changedOnDisk(wt.path), g.readTree(wt.path, wt.head)]);
     const refused = await unstageable(wt, listed);
     const paths = listed.filter(p => !refused.has(p));
     const newest = new Map<string, Change>();
     for (const c of sortBy(changes.filter(c => c.wt === wt), c => c.time)) newest.set(c.rel, c);
     const claimed = paths.filter(p => newest.has(p));
-    const disk = await diskHashes(wt, claimed);
+    const disk = await diskHashes(inp, wt, claimed);
     const files: FileChange[] = [];
     for (const p of paths) {
         const c = newest.get(p);
@@ -262,11 +369,13 @@ async function localRow(wt: Worktree, changes: Change[]): Promise<Row> {
 }
 
 export async function buildTimeline(inp: Inputs): Promise<Row[]> {
-    const changes = await unfinished(inp, await changesOf(inp));
+    const listed = await Promise.all(inp.worktrees.map(wt => commitRows(inp, wt)));
+    const changes = await unfinished(inp, await changesOf(inp), listed);
+    const locals = await Promise.all(inp.worktrees.map(wt => localRow(inp, wt, changes)));
     const roots: Row[] = [];
-    for (const wt of inp.worktrees) {
-        const [commits, local] = await Promise.all([commitRows(inp, wt), localRow(wt, changes)]);
-        const children = prune(inp, [...commits, ...sessionRows(inp, wt, changes), ...(local.changes.length ? [local] : [])]);
+    for (const [i, wt] of inp.worktrees.entries()) {
+        const local = locals[i]!;
+        const children = prune(inp, [...listed[i]!.rows, ...sessionRows(inp, wt, changes), ...(local.changes.length ? [local] : [])]);
         if (wt.isMain) roots.push(...children); // the main worktree comes first in `git worktree list`
         else if (children.length) {
             const busy = children.filter(c => c.editing).length;

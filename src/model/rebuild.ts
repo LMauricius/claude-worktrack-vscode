@@ -17,11 +17,17 @@ import { nameFor } from "./naming";
  * - The last prompt ends at the disk while the session is busy (its newest step is Current), else at its last edits.
  * - A file without a recorded start (most files that only shell commands touch) gets one by undoing its edits from its
  *   anchor: its state at the next prompt's start, or the disk (design: Shell edits in steps). Sessions are therefore
- *   rebuilt newest prompt first.
+ *   rebuilt newest prompt first. A backup made during the prompt is an anchor for the edits made before it.
+ * - What no step records (edits that cannot be undone, or shell edits without a diff that an undone start holds) is
+ *   a gap: it opens the prompt as Unrecorded changes, from whatever the timeline lists before it, so every file's
+ *   rows stay one unbroken chain. A working file modified after the prompt ended gives no gap: it may hold later work.
  */
 
-/** A side of a change: a stored blob, the working file, or absent. */
-export type Side = { blob: BlobId } | { disk: true } | null;
+/**
+ * A side of a change: a stored blob, the working file, or absent. `gap` is only a before side: the state the timeline
+ * lists before it (the newest earlier listed state, else HEAD), since this prompt's start is unknown.
+ */
+export type Side = { blob: BlobId } | { disk: true } | { gap: true } | null;
 
 export interface StepRec {
     /** Stable: the first edit's call id; the prompt's uuid for Unrecorded changes. */
@@ -29,8 +35,13 @@ export interface StepRec {
     session: string;
     prompt: string;
     kind: "edits" | "unrecorded";
-    /** First edit's time (fold order); the next checkpoint's time for Unrecorded changes. */
+    /** First edit's time (fold order); the next checkpoint's time for Unrecorded changes, the prompt's for a gap. */
     time: string;
+    /**
+     * Commits older than this cannot hold the step's after sides: its first edit, or for Unrecorded changes the
+     * prompt's last edit, since an unrecorded change may have happened at any moment after it.
+     */
+    since: string;
     /** Narration text, or what started the edits before the first narration (the prompt, a subagent's task). */
     text: string;
     /** Absolute path → [before, after]. At most one change per path, so that steps fold in time order. */
@@ -43,9 +54,14 @@ export interface StepRec {
 export interface PromptRec { session: string; prompt: string; time: string; text: string; steps: StepRec[] }
 
 const DISK: Side = { disk: true };
+const GAP: Side = { gap: true };
 
-/** A file's state at a prompt boundary. null: the file is absent. */
-interface Anchor { blob: BlobId | null; text: string | null }
+/**
+ * A file's state at a prompt boundary. null: the file is absent. `stale`: read from a working file that changed after
+ * the prompt ended (or is absent), or undone from such a state. It may hold later work (another session, edits by
+ * hand), so nothing undone from it becomes a gap, which would claim that work.
+ */
+interface Anchor { blob: BlobId | null; text: string | null; stale?: true }
 
 /** What a prompt knows of a file at its start, for the prompt before it. undefined: unknown (no derivation). */
 type Boundary = Tracked | Anchor | undefined;
@@ -127,14 +143,20 @@ function rangesIn(list: number[], from: number, lo: number, hi: number): number[
     return out;
 }
 
-/** A file's text as an anchor: absent when it does not exist, undefined when unreadable, not UTF-8 or not owned. */
-async function readAnchor(abs: string, file: string, blobs: Blobs): Promise<Anchor | undefined> {
+/**
+ * A file's text as an anchor, from `file` (the working file `abs`, or a backup of it): absent when the working file
+ * does not exist, undefined when unreadable, not UTF-8 or not owned. `end` (ms): when the prompt ended; a working
+ * file modified later is stale. Its mtime is read after its content, so a write in between counts as later.
+ */
+async function readAnchor(abs: string, file: string, blobs: Blobs, end: number): Promise<Anchor | undefined> {
     let buf: Buffer;
-    try { buf = await fs.readFile(file); } catch (e: any) { return e?.code === "ENOENT" && file === abs ? { blob: null, text: null } : undefined; }
+    try { buf = await fs.readFile(file); } catch (e: any) { return e?.code === "ENOENT" && file === abs ? { blob: null, text: null, stale: true } : undefined; }
+    const mtime = file !== abs ? -Infinity : (await fs.stat(file).catch(() => undefined))?.mtimeMs ?? Infinity;
+    const stale = mtime > end ? { stale: true as const } : {};
     let text: string;
     try { text = UTF8.decode(buf); } catch { return undefined; }
     const blob = await blobs.text(abs, text);
-    return blob === undefined ? undefined : { blob, text };
+    return blob === undefined ? undefined : { blob, text, ...stale };
 }
 
 // --- Edits of a prompt ---
@@ -178,16 +200,39 @@ interface Chain {
     broken: boolean;
     /** Text of the newest state. undefined after a break, or once dropped (an idle session). */
     text: string | undefined;
+    /** How many leading edits were made before the start backup and undone from it (their states lead `states`). */
+    undone: number;
+    /** Edits made before the start backup that could not be undone from it (stripped): the chain starts at the backup. */
+    early: Tagged[];
+    /**
+     * The prompt opens with a gap up to the start: the start was undone from a later state that is not stale, or it
+     * is a backup with `early` edits. Changes without a record (shell edits without a diff) then sit in the start.
+     */
+    opens: boolean;
 }
 
-/** A chain at its start side. undefined when the backup cannot be hashed (vanished): the file is left out. */
-async function startChain(abs: string, start: Tracked, blobs: Blobs): Promise<Chain | undefined> {
-    if (start.backup === null) return { abs, start, states: [null], edits: [], broken: false, text: "" };
-    const [id] = await blobs.backups(abs, [start.backup]);
-    if (!id) return undefined;
-    let text: string | undefined;
-    try { text = UTF8.decode(await fs.readFile(start.backup)); } catch { /* unreadable or not UTF-8: no replay */ }
-    return { abs, start, states: [id], edits: [], broken: text === undefined, text };
+/**
+ * A chain from a recorded start, with `edits` (one file, payloads, time order) replayed. A backup is made at a file's
+ * first tool edit, so it already holds the edits made before its time (shell edits, usually): those are undone from
+ * it, their states lead the chain, and `anchor` is the start they give. Edits that cannot be undone stay `early`.
+ * undefined when the backup cannot be hashed (vanished): the file is left out.
+ */
+async function startChain(abs: string, start: Tracked, edits: Tagged[], blobs: Blobs): Promise<{ chain: Chain; anchor: Anchor | undefined } | undefined> {
+    const pre = edits.filter(e => e.time < start.time);
+    let chain: Chain, anchor: Anchor | undefined;
+    if (start.backup === null) chain = { abs, start, states: [null], edits: [], broken: false, text: "", undone: 0, early: pre.map(strip), opens: pre.length > 0 };
+    else {
+        const [id] = await blobs.backups(abs, [start.backup]);
+        if (!id) return undefined;
+        let text: string | undefined;
+        try { text = UTF8.decode(await fs.readFile(start.backup)); } catch { /* unreadable or not UTF-8: no replay */ }
+        const d = pre.length && text !== undefined ? await derive(abs, pre, { blob: id, text }, start.time, blobs) : undefined;
+        chain = d ? { ...d.chain, start, undone: pre.length }
+            : { abs, start, states: [id], edits: [], broken: text === undefined, text, undone: 0, early: pre.map(strip), opens: pre.length > 0 };
+        anchor = d?.start;
+    }
+    for (const e of edits) if (e.time >= start.time) await apply(chain, e, blobs);
+    return { chain, anchor };
 }
 
 /** An edit without its payload: what chains keep. */
@@ -255,27 +300,27 @@ async function derive(abs: string, edits: Tagged[], anchor: Anchor, time: string
         text = before;
     }
     states.reverse();
-    const chain: Chain = { abs, start: { derived: true, time }, states, edits: list.map(strip), broken: false, text: anchor.text ?? "" };
-    return { chain, start: { blob: states[0]!, text } };
+    const chain: Chain = { abs, start: { derived: true, time }, states, edits: list.map(strip), broken: false, text: anchor.text ?? "", undone: 0, early: [], opens: !anchor.stale };
+    return { chain, start: { blob: states[0]!, text, ...(anchor.stale && { stale: true as const }) } };
 }
 
 /**
  * Replay a chain again from its start, in time order, reading its payloads once more. A derived chain is derived
- * again from the disk (only the live prompt resets chains); its new start is returned.
+ * again from the disk (only the live prompt resets chains). Returns the new undone start, if any.
  * Why: a late subagent write older than the file's newest edit, or a dropped text, leaves no state to continue from.
  */
 async function resetChain(main: Transcript, chain: Chain, blobs: Blobs): Promise<Anchor | undefined> {
-    const edits = await withPayloads(main, chain.abs, chain.edits);
-    const broken = { states: chain.states.slice(0, 1), edits: [] as Tagged[], broken: true, text: undefined };
+    const edits = await withPayloads(main, chain.abs, [...chain.early, ...chain.edits]);
+    const broken = { states: chain.states.slice(0, 1), edits: edits.map(strip), broken: true, text: undefined, undone: 0, early: [], opens: false };
     if ("derived" in chain.start) {
-        const anchor = await readAnchor(chain.abs, chain.abs, blobs);
+        const anchor = await readAnchor(chain.abs, chain.abs, blobs, main.mtime);
         const d = anchor && (await derive(chain.abs, edits, anchor, chain.start.time, blobs));
-        Object.assign(chain, d ? d.chain : { ...broken, edits: edits.map(strip) });
+        Object.assign(chain, d ? d.chain : broken);
         return d?.start;
     }
-    Object.assign(chain, (await startChain(chain.abs, chain.start, blobs)) ?? { ...broken, start: chain.start });
-    for (const e of edits) await apply(chain, e, blobs);
-    return undefined;
+    const made = await startChain(chain.abs, chain.start, edits, blobs);
+    Object.assign(chain, made?.chain ?? broken);
+    return made?.anchor;
 }
 
 // --- Prompt replay ---
@@ -291,70 +336,80 @@ interface Replay {
     chains: Map<string, Chain | null>;
     /** Step key → its text, read once. */
     texts: Map<string, string>;
-    /** Derived start of each derived chain; undefined once its text is dropped (an idle session). */
+    /** Start undone from an anchor (derived chains, and chains with `undone`); undefined once its text is dropped. */
     derived: Map<string, Anchor | undefined>;
+    /** Files left out because their edits do not undo from their anchor: the end side of their gap. */
+    gaps: Map<string, Side>;
 }
 
 const newReplay = (key: string, main: Transcript, cp: Checkpoint): Replay =>
-    ({ key, main, cp, read: new Map(), chains: new Map(), texts: new Map(), derived: new Map() });
+    ({ key, main, cp, read: new Map(), chains: new Map(), texts: new Map(), derived: new Map(), gaps: new Map() });
 
 /**
- * Feed new edits (any order) into a replay. New files get their start side from `resolve` (first edit per file).
- * An edit older than its file's newest one, or one for a dropped text, makes the file replay again from the start.
- * Owned new files that `resolve` gives no start are collected in `orphans` with their edits, for the caller to
- * derive; without `orphans` they are left out.
+ * Feed new edits (any order) into a replay. New files get their start side from `resolve` (first edit per file) and
+ * replay their edits from it. In a known file, an edit older than its newest one or than its start, or one for a
+ * dropped text, makes the file replay again from the start. Owned new files that `resolve` gives no start go to
+ * `orphans` with their edits, for the caller to derive.
  */
-async function feed(r: Replay, edits: Tagged[], resolve: (first: Map<string, Tagged>) => Promise<Map<string, Tracked>>, blobs: Blobs, orphans?: Map<string, Tagged[]>): Promise<void> {
+async function feed(r: Replay, edits: Tagged[], resolve: (first: Map<string, Tagged>) => Promise<Map<string, Tracked>>, blobs: Blobs, orphans: Map<string, Tagged[]>): Promise<void> {
     edits.sort(byTime);
-    // New files: resolve their start sides at once.
-    const first = new Map<string, Tagged>();
-    for (const e of edits) {
-        if (r.chains.has(e.file) || first.has(e.file)) continue;
-        if (blobs.owns(e.file)) first.set(e.file, e);
-        else r.chains.set(e.file, null);
-    }
-    const starts = await resolve(first);
-    await Promise.all([...first.keys()].map(async f => {
-        const s = starts.get(f);
-        if (!s && orphans) orphans.set(f, []);
-        else r.chains.set(f, (s && (await startChain(f, s, blobs))) ?? null);
-    }));
-    // Per file, in time order; files replay in parallel.
     const byFile = new Map<string, Tagged[]>();
     for (const e of edits) push(byFile, e.file, e);
+    // New files: resolve their start sides at once.
+    const first = new Map<string, Tagged>();
+    for (const [f, list] of byFile) {
+        if (r.chains.has(f)) continue;
+        if (blobs.owns(f)) first.set(f, list[0]!);
+        else r.chains.set(f, null);
+    }
+    const starts = await resolve(first);
+    // Per file, in time order; files replay in parallel.
     await Promise.all([...byFile].map(async ([f, list]) => {
+        if (first.has(f)) {
+            const s = starts.get(f);
+            if (!s) { orphans.set(f, list); return; }
+            const made = await startChain(f, s, list, blobs);
+            r.chains.set(f, made?.chain ?? null);
+            r.derived.set(f, made?.anchor);
+            return;
+        }
         const chain = r.chains.get(f);
-        if (!chain) { orphans?.get(f)?.push(...list); return; }
+        if (!chain) return;
         let reset = chain.text === undefined && !chain.broken;
         for (const e of list) {
-            if (e.time < chain.start.time) continue; // made before the file's start state was recorded
-            if (!reset && chain.edits.length && e.time < chain.edits[chain.edits.length - 1]!.time) reset = true;
+            const newest = chain.edits[chain.edits.length - 1];
+            if (!reset && (e.time < chain.start.time || (newest && e.time < newest.time))) reset = true;
             if (reset) chain.edits.push(strip(e));
             else await apply(chain, e, blobs);
         }
-        if (!reset) return;
-        const start = await resetChain(r.main, chain, blobs);
-        if ("derived" in chain.start) r.derived.set(f, start);
+        if (reset) r.derived.set(f, await resetChain(r.main, chain, blobs));
     }));
 }
 
-/** Derive the chains of orphans (see feed) from their anchors. A file that cannot be derived is left out. */
+/**
+ * Derive the chains of orphans (see feed) from their anchors. A file that cannot be derived is left out, and its
+ * change becomes a gap up to its anchor. A stale anchor gives no gap (the change shows under Local changes while no
+ * later step claims it). An unknown anchor means a later prompt left the file out too, and its gap already holds
+ * this change.
+ */
 async function deriveOrphans(r: Replay, orphans: Map<string, Tagged[]>, anchorOf: (abs: string) => Promise<Anchor | undefined>, blobs: Blobs): Promise<void> {
     await Promise.all([...orphans].map(async ([f, list]) => {
         const anchor = await anchorOf(f);
         const d = anchor && (await derive(f, list, anchor, r.cp.time, blobs));
         r.chains.set(f, d ? d.chain : null);
         r.derived.set(f, d?.start);
+        if (anchor && !anchor.stale && !d) r.gaps.set(f, sideOf(anchor.blob));
     }));
 }
 
 /**
  * What a prompt knows of each file at its start: `base` (the start sides it resolved), overridden by its chains.
- * Why: these are the anchors of the prompt before it. A file left out is unknown, so no earlier prompt derives it.
+ * Why: these are the anchors of the prompt before it. A file left out or with a gap is unknown, so no earlier prompt
+ * derives it (the gap already holds their change).
  */
 function boundary(r: Replay, base: Map<string, Tracked>): Map<string, Boundary> {
     const out = new Map<string, Boundary>(base);
-    for (const [f, c] of r.chains) out.set(f, !c ? undefined : "derived" in c.start ? r.derived.get(f) : c.start);
+    for (const [f, c] of r.chains) out.set(f, !c || c.early.length ? undefined : "derived" in c.start || c.undone ? r.derived.get(f) : c.start);
     return out;
 }
 
@@ -431,6 +486,7 @@ function segment(chain: Chain, end: Side | undefined, order: Map<string, number>
  * Steps of a replay, in fold order (first edit). `closing`: the next checkpoint, which adds Unrecorded changes.
  * `unknowns`: the prompt's results whose changes went unrecorded. When they all ran during one step (the single
  * candidate), that step takes the Unrecorded changes of each file that no later step owns, with a note.
+ * Gaps (see deriveOrphans, Chain.early) open the prompt as a second Unrecorded changes step.
  */
 async function build(r: Replay, endOf: (abs: string) => Side | undefined, busy: boolean, closing: Checkpoint | undefined, unknowns: Tagged[] = []): Promise<PromptRec> {
     const chains = [...r.chains.values()].filter((c): c is Chain => !!c);
@@ -447,7 +503,8 @@ async function build(r: Replay, endOf: (abs: string) => Side | undefined, busy: 
     const steps = new Map<string, StepRec>(), notes = new Map<string, string[]>(), residue = new Map<string, [Side, Side]>();
     const stepOf = (key: string): StepRec => {
         let step = steps.get(key);
-        if (!step) steps.set(key, step = { ...base, id: firsts.get(key)!.call, kind: "edits", time: firsts.get(key)!.time, text: r.texts.get(key) ?? "", files: new Map(), current: key === current });
+        const { call, time } = firsts.get(key)!;
+        if (!step) steps.set(key, step = { ...base, id: call, kind: "edits", time, since: time, text: r.texts.get(key) ?? "", files: new Map(), current: key === current });
         return step;
     };
     const lastOwner = new Map<string, number>(); // file → fold position of its last owning step
@@ -478,7 +535,16 @@ async function build(r: Replay, endOf: (abs: string) => Side | undefined, busy: 
         const n = notes.get(key);
         return n ? { ...step, note: n.join("\n") } : step;
     });
-    if (closing && residue.size) list.push({ ...base, id: r.cp.prompt, kind: "unrecorded", time: closing.time, text: "", files: residue });
+    const last = metas.length ? metas[metas.length - 1]!.time : r.cp.time;
+    if (closing && residue.size) list.push({ ...base, id: r.cp.prompt, kind: "unrecorded", time: closing.time, since: last, text: "", files: residue });
+    // Gaps: from what the timeline lists before, to the earliest state this prompt knows (its anchor, its derived
+    // start, or the backup). The timeline drops those that change nothing.
+    const gaps = new Map<string, [Side, Side]>([...r.gaps].map(([f, end]) => [f, [GAP, end]]));
+    for (const c of chains) if (c.opens) gaps.set(c.abs, [GAP, sideOf(c.states[0]!)]);
+    if (gaps.size) list.unshift({
+        ...base, id: `${r.cp.prompt}:start`, kind: "unrecorded", time: r.cp.time, since: r.cp.time, text: "", files: gaps,
+        note: "Changes of this prompt that no step records: shell edits without a recorded diff, or Claude's edits that could not be undone from a later state.",
+    });
     return { session: r.main.session, prompt: r.cp.prompt, time: r.cp.time, text: r.main.prompts.get(r.cp.prompt) ?? "", steps: list };
 }
 
@@ -488,7 +554,8 @@ async function build(r: Replay, endOf: (abs: string) => Side | undefined, busy: 
  * A checkpoint's files plus those that only the next checkpoint lists. Claude Code may never write the file list of a
  * prompt; the files it tracked then first appear in the next checkpoint, as version v. Their state at this prompt's
  * start is then:
- * - version v-1, if that backup was made during this prompt (backups are written once: their mtime is their time);
+ * - version v-1, if that backup was made during this prompt (backups are written once: their mtime is their time,
+ *   and edits made before it are undone from it);
  * - absent, if v is 1 and Claude created the file in this prompt (a Write result says so).
  * Anything else stays unknown and the file is left out (its change shows under Local changes).
  */
@@ -501,7 +568,7 @@ async function withUnlisted(t: Transcript, cp: Checkpoint, next: Checkpoint, cre
         if (v > 1) {
             const prev = backupPath(t.session, path.basename(`${m[1]}@v${v - 1}`));
             const st = prev && (await fs.stat(prev).catch(() => undefined));
-            if (prev && st && st.mtimeMs >= Date.parse(cp.time)) files.set(f, { backup: prev, time: cp.time });
+            if (prev && st && st.mtimeMs >= Date.parse(cp.time)) files.set(f, { backup: prev, time: new Date(st.mtimeMs).toISOString() });
         } else if (created.has(f)) files.set(f, { backup: null, time: cp.time });
     }
     return files;
@@ -512,7 +579,7 @@ async function withUnlisted(t: Transcript, cp: Checkpoint, next: Checkpoint, cre
  * Files without a recorded start are derived from `anchorOf` (their state at the next checkpoint). Returns the
  * prompt's boundary too.
  */
-async function closedPrompt(t: Transcript, subs: Transcript[], cp: Checkpoint, next: Checkpoint, blobs: Blobs, anchorOf: (abs: string) => Promise<Anchor | undefined>): Promise<{ rec: PromptRec; bounds: Map<string, Boundary> }> {
+async function closedPrompt(t: Transcript, subs: Transcript[], cp: Checkpoint, next: Checkpoint, blobs: Blobs, anchorOf: (abs: string, end: number) => Promise<Anchor | undefined>): Promise<{ rec: PromptRec; bounds: Map<string, Boundary> }> {
     const active = activeSubs(subs, cp.time, next.time);
     const inPrompt = (e: Tagged) => e.time >= cp.time && e.time < next.time;
     const edits = [
@@ -539,10 +606,10 @@ async function closedPrompt(t: Transcript, subs: Transcript[], cp: Checkpoint, n
     // Files known at both ends replay forward; files without a start are derived and end at their anchor.
     const orphans = new Map<string, Tagged[]>();
     await feed(r, edits.filter(e => ends.has(e.file) || !starts.has(e.file)), resolve, blobs, orphans);
-    await deriveOrphans(r, orphans, anchorOf, blobs);
+    await deriveOrphans(r, orphans, f => anchorOf(f, Date.parse(next.time)), blobs);
     for (const f of orphans.keys()) { const c = r.chains.get(f); if (c) ends.set(f, sideOf(c.states[c.states.length - 1]!)); }
     // Files without recorded edits: their whole change is unrecorded.
-    await Promise.all([...ends.keys()].filter(f => !r.chains.has(f)).map(async f => r.chains.set(f, (await startChain(f, starts.get(f)!, blobs)) ?? null)));
+    await Promise.all([...ends.keys()].filter(f => !r.chains.has(f)).map(async f => r.chains.set(f, (await startChain(f, starts.get(f)!, [], blobs))?.chain ?? null)));
     return { rec: await build(r, f => ends.get(f), false, next, unknowns), bounds: boundary(r, starts) };
 }
 
@@ -575,13 +642,13 @@ async function lastPrompt(t: Transcript, subs: Transcript[], cp: Checkpoint, bus
         const found = await latestBackups(t.session, unlisted, Date.parse(cp.time));
         for (const f of unlisted) {
             const backup = found.get(f);
-            if (backup || first.get(f)!.created) out.set(f, { backup: backup ?? null, time: cp.time });
+            if (backup || first.get(f)!.created) out.set(f, backup ?? { backup: null, time: cp.time });
         }
         return out;
     };
     const orphans = new Map<string, Tagged[]>();
     await feed(r, edits, resolve, blobs, orphans);
-    await deriveOrphans(r, orphans, f => readAnchor(f, f, blobs), blobs);
+    await deriveOrphans(r, orphans, f => readAnchor(f, f, blobs, t.mtime), blobs);
     const rec = await build(r, () => (busy ? DISK : undefined), busy, undefined);
     const bounds = boundary(r, cp.files);
     // Idle: drop every text; the boundary keeps its own references for this rebuild only.
@@ -614,10 +681,10 @@ export async function rebuildSession(file: string, busy: boolean, blobs: Blobs):
     const cps = [...t.checkpoints].sort(byTime);
     const prompts: PromptRec[] = [];
     const anchors = new Map<string, Boundary>();
-    const anchorOf = async (f: string): Promise<Anchor | undefined> => {
-        if (!anchors.has(f)) return readAnchor(f, f, blobs);
+    const anchorOf = async (f: string, end: number): Promise<Anchor | undefined> => {
+        if (!anchors.has(f)) return readAnchor(f, f, blobs, end);
         const a = anchors.get(f);
-        return !a || "blob" in a ? a : a.backup === null ? { blob: null, text: null } : readAnchor(f, a.backup, blobs);
+        return !a || "blob" in a ? a : a.backup === null ? { blob: null, text: null } : readAnchor(f, a.backup, blobs, end);
     };
     for (let k = cps.length - 1; k >= 0; k--) {
         const cp = cps[k]!, next = cps[k + 1];

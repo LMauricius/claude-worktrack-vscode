@@ -41,7 +41,12 @@ Follows:
 Claude also changes files through shell commands. When a command's result records what it changed, those changes belong to the step during which the command ran, like the edits of any other tool.
 
 - A file that the command created starts absent, and a file that it deleted ends absent.
-- Claude Code keeps no backup of most files that only shell commands touch. The state of such a file at the start of a prompt is rebuilt by undoing the recorded edits, starting from the file's next known state: its backup in a later checkpoint, or else the file on disk. When an edit cannot be undone, the file is left out of the prompt and its change shows under **Local changes**.
+- Claude Code keeps no backup of most files that only shell commands touch. The state of such a file at the start of a prompt is rebuilt by undoing the recorded edits, starting from the file's next known state: its backup in a later checkpoint, or else the file on disk.
+- Claude Code backs a file up at its first edit by another tool. A backup made during a prompt therefore already holds the shell edits made before it. Those edits are undone from the backup, so each command keeps its own change.
+- When an edit cannot be undone, the prompt's change of the file cannot be split into steps. It is listed as **Unrecorded changes** at the start of the prompt, from the state that the rows above it leave the file in to the file's next known state. The tooltip says why.
+- A start rebuilt this way still holds the prompt's shell edits that left no recorded diff. They are listed the same way, as **Unrecorded changes** at the start of the prompt, up to the rebuilt start.
+- Both need a next known state that holds no later work. A file on disk that changed after the prompt ended may hold such work, so the prompt lists nothing at its start for it. Its change shows under **Local changes** instead.
+- The first row of a file starts from `HEAD` when `HEAD`'s version of the file was committed before Claude's first recorded edit of it. Otherwise it starts from the end of the newest earlier step, even a finished one, because a later commit may lack the change and a pick from `HEAD` would take that commit out again. Without such a step, nothing is listed.
 - A file that the command changed without a recorded diff ends that step's exact part. Its change from there on is shown as described in [Behavior] Edits that cannot be split.
 
 Follows:
@@ -70,4 +75,4 @@ A busy session's prompt is split while Claude works on it.
 
 - The newest step is **Current**. Its change ends at the file on disk.
 - Earlier steps end at their recorded states, like those of any finished prompt.
-- When Claude starts a new step, the previous Current becomes an ordinary step. It keeps its place and its marks, such as **Staged**.
+- When Claude starts a new step, the previous Current becomes an ordinary step. It keeps its place and its marks. A **Staged** mark stays only while the change is still the one that was picked.

@@ -33,20 +33,22 @@ export function owner(worktrees: Worktree[], abs: string): { wt: Worktree; rel: 
 }
 
 /** Immutable inputs map to immutable blobs, so these caches never go stale; each is bounded (pitfalls). */
-const backupBlobs = new Lru<string, BlobId>(50_000); // worktree + path + backup copy → blob
-const textBlobs = new Lru<string, BlobId>(20_000); // worktree + path + sha1(text) → blob
+const backupBlobs = new Lru<string, BlobId>(50_000); // worktree + path + hash mode + backup copy → blob
+const textBlobs = new Lru<string, BlobId>(20_000); // worktree + path + hash mode + sha1(text) → blob
 
-export function blobStore(worktrees: Worktree[]): Blobs {
+/** `eol`: hash mode rules of a worktree for this refresh (see g.EolMode). */
+export function blobStore(worktrees: Worktree[], eol: (worktree: string) => g.Eol): Blobs {
     return {
         key: worktrees.map(w => w.path).join("\0"),
         owns: abs => owner(worktrees, abs) !== undefined,
         async backups(abs, files) {
             const o = owner(worktrees, abs);
             if (!o) return files.map(() => undefined);
-            const k = (f: string) => `${o.wt.path}\0${o.rel}\0${f}`;
+            const mode = await eol(o.wt.path).mode(o.rel);
+            const k = (f: string) => `${o.wt.path}\0${o.rel}\0${mode}\0${f}`;
             const todo = [...new Set(files.filter(f => !backupBlobs.get(k(f))))];
             if (todo.length) {
-                const ids = await g.hashAs(o.wt.path, o.rel, todo).catch(() => [] as string[]); // a vanished backup fails the call
+                const ids = await g.hashAs(o.wt.path, o.rel, todo, mode).catch(() => [] as string[]); // a vanished backup fails the call
                 todo.forEach((f, i) => ids[i] && backupBlobs.set(k(f), ids[i]!));
             }
             return files.map(f => backupBlobs.get(k(f)));
@@ -54,9 +56,10 @@ export function blobStore(worktrees: Worktree[]): Blobs {
         async text(abs, text) {
             const o = owner(worktrees, abs);
             if (!o) return undefined;
-            const k = `${o.wt.path}\0${o.rel}\0${createHash("sha1").update(text).digest("hex")}`;
+            const mode = await eol(o.wt.path).mode(o.rel);
+            const k = `${o.wt.path}\0${o.rel}\0${mode}\0${createHash("sha1").update(text).digest("hex")}`;
             let id = textBlobs.get(k);
-            if (!id) textBlobs.set(k, (id = await g.hashContent(o.wt.path, o.rel, text)));
+            if (!id) textBlobs.set(k, (id = await g.hashContent(o.wt.path, o.rel, text, mode)));
             return id;
         },
     };

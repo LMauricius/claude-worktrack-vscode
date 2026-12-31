@@ -19,9 +19,16 @@ export class Store {
     close(ids: RowId[]): Thenable<void> { ids.forEach(i => this.closed.add(i)); return this.memento.update("closed", [...this.closed]); }
     reopen(ids: RowId[]): Thenable<void> { ids.forEach(i => this.closed.delete(i)); return this.memento.update("closed", [...this.closed]); }
 
-    staged(worktree: string): Set<RowId> { return new Set(this.memento.get<RowId[]>(`staged:${worktree}`, [])); }
-    markStaged(worktree: string, ids: RowId[]): Thenable<void> {
-        return this.memento.update(`staged:${worktree}`, [...new Set([...this.staged(worktree), ...ids])]);
+    /**
+     * Staged marks: row id → key of the change the pick staged (engine.changeKey). A mark whose key no longer matches
+     * its row is ignored. Stores of the former id list format read as empty.
+     */
+    staged(worktree: string): Map<RowId, string> {
+        const v = this.memento.get<unknown>(`staged:${worktree}`);
+        return new Map(v && typeof v === "object" && !Array.isArray(v) ? Object.entries(v as Record<RowId, string>) : []);
+    }
+    markStaged(worktree: string, keys: Map<RowId, string>): Thenable<void> {
+        return this.memento.update(`staged:${worktree}`, Object.fromEntries([...this.staged(worktree), ...keys]));
     }
     /** Called when the index becomes empty: every Staged mark goes at once. */
     clearStaged(worktree: string): Thenable<void> { return this.memento.update(`staged:${worktree}`, undefined); }

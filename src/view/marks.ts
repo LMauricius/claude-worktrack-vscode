@@ -1,6 +1,6 @@
 import * as vscode from "vscode";
 import type { Entry } from "../git/git";
-import { allLeaves, holds, leaves, simulate, type Target } from "../pick/engine";
+import { allLeaves, changeKey, holds, leaves, simulate, type Target } from "../pick/engine";
 import type { FileChange, RepoPath, Row, RowId } from "../types";
 
 /**
@@ -21,9 +21,16 @@ const CONFLICTS: Mark = { text: "Conflicts", color: "worktrack.conflict" };
  * window's index (HEAD plus what is staged), the window's HEAD or the row's own worktree's HEAD holds its change.
  * Commits never are by that test (spec); Current is Editing anyway. Any row whose pick would stage nothing is too.
  */
-export async function computeMarks(roots: Row[], t: Target, isClosed: (id: RowId) => boolean, staged: Set<RowId>,
+export async function computeMarks(roots: Row[], t: Target, isClosed: (id: RowId) => boolean, staged: Map<RowId, string>,
     trees: Map<string, Map<RepoPath, Entry>>): Promise<Map<RowId, Mark>> {
     const marks = new Map<RowId, Mark>();
+    // A Staged mark counts only while the row still shows the change that was picked (see Store.staged).
+    const keys = new Map<RowId, Promise<boolean>>();
+    const isStaged = (l: Row): Promise<boolean> => {
+        let k = keys.get(l.id);
+        if (!k) keys.set(l.id, (k = staged.has(l.id) ? changeKey(t, l).then(key => key === staged.get(l.id)) : Promise.resolve(false)));
+        return k;
+    };
     const merged = new Map<RowId, Promise<boolean>>(); // per step, shared by the groups above it
     const isMerged = (l: Row): Promise<boolean> => {
         let m = merged.get(l.id);
@@ -47,7 +54,7 @@ export async function computeMarks(roots: Row[], t: Target, isClosed: (id: RowId
         const closed = allLeaves(r).every(isClosed);
         let m: Mark = { text: "", color: undefined };
         if (r.editing) m = EDITING;
-        else if (ls.length && ls.every(l => staged.has(l.id))) m = STAGED;
+        else if (ls.length && (await Promise.all(ls.map(isStaged))).every(Boolean)) m = STAGED;
         else if (ls.length && (await Promise.all(ls.map(isMerged))).every(Boolean)) m = MERGED;
         else if (ls.length) {
             // A clean fold that would stage nothing: the index already holds the row's whole change.

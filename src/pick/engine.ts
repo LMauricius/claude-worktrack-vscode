@@ -9,12 +9,12 @@ import { statKey } from "../util/stat";
  * so a mark always predicts its pick (convention: Marks predict the pick).
  */
 
-/** The window's worktree and its index, read once per refresh or pick. */
-export interface Target { cwd: string; index: Map<RepoPath, g.Entry>; empty: BlobId; zero: string }
+/** The window's worktree and its index, read once per refresh or pick. `eol` is judged against that same index. */
+export interface Target { cwd: string; index: Map<RepoPath, g.Entry>; eol: g.Eol; empty: BlobId; zero: string }
 
 export async function target(cwd: string): Promise<Target> {
     const [index, empty] = await Promise.all([g.readIndex(cwd), g.emptyBlob(cwd)]);
-    return { cwd, index, empty, zero: "0".repeat(empty.length) };
+    return { cwd, index, eol: g.eolRules(cwd, index), empty, zero: "0".repeat(empty.length) };
 }
 
 // --- Planner ---
@@ -59,9 +59,10 @@ const stored = new Lru<string, BlobId>(2_000); // working file version → store
 
 /** Store a working file as the target would stage it at `path`. Memoized per file version. */
 async function storeDisk(t: Target, path: RepoPath, abs: string): Promise<BlobId> {
-    const key = `${t.cwd}\0${path}\0${await statKey(abs)}`;
+    const mode = await t.eol.mode(path);
+    const key = `${t.cwd}\0${path}\0${mode}\0${await statKey(abs)}`;
     let id = stored.get(key);
-    if (!id) stored.set(key, (id = (await g.hashAs(t.cwd, path, [abs]))[0]!));
+    if (!id) stored.set(key, (id = (await g.hashAs(t.cwd, path, [abs], mode))[0]!));
     return id;
 }
 
@@ -138,6 +139,21 @@ export async function simulate(t: Target, changes: FileChange[], prepare: boolea
         if (blob !== entry?.blob) writes.push({ path: p, mode: entry?.mode ?? changes.find(c => c.path === p)!.mode, blob });
     }
     return { outcome: { kind: "clean" }, writes, empty };
+}
+
+/**
+ * Key of a leaf's change as a pick would stage it: each file's after side, a working file as the blob it is staged as.
+ * Why: a Staged mark holds only while its row still shows the change that was picked (a former Current goes on to a
+ * later state). Stores working files like a pick; marks call it only for rows that carry a Staged mark.
+ * undefined: a working file vanished, so the change can no longer be the picked one.
+ */
+export async function changeKey(t: Target, leaf: Row): Promise<string | undefined> {
+    try {
+        const sides = await Promise.all(leaf.changes.map(async c => `${c.path}\0${c.disk ? await storeDisk(t, c.path, c.disk) : c.after ?? "-"}`));
+        return sides.join("\0\0");
+    } catch {
+        return undefined;
+    }
 }
 
 /** Write the prepared entries in one step. The caller has already confirmed any dialog. */

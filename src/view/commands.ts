@@ -1,7 +1,7 @@
 import * as path from "path";
 import * as vscode from "vscode";
 import { GitError } from "../git/git";
-import { allLeaves, commit, leaves, simulate, target } from "../pick/engine";
+import { allLeaves, changeKey, commit, leaves, simulate, target } from "../pick/engine";
 import type { Store } from "../state/store";
 import type { Row } from "../types";
 import { samePath } from "../util/paths";
@@ -55,9 +55,13 @@ async function pick(app: App, row: Row): Promise<void> {
             });
             return;
         }
+        // Working files are stored once per version, so a key names the blob the write stages. A file that changed
+        // since the fold gives another key; its mark is then ignored, which only shows the row's outcome instead.
+        const keys = new Map<string, string>();
+        for (const l of ls) { const k = await changeKey(t, l); if (k !== undefined) keys.set(l.id, k); }
         if (prepared.writes.length) await commit(t, prepared);
         else void vscode.window.showInformationMessage(`The index already holds "${row.name}".`);
-        await app.store.markStaged(window, ls.map(l => l.id));
+        await app.store.markStaged(window, keys);
         addToMessage(window, row.name);
     } catch (e) {
         app.log(`pick ${row.id}: ${e instanceof Error ? e.message : String(e)}`);

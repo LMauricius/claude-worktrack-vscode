@@ -33,9 +33,9 @@ Each worktree, the main checkout included, has one **Local changes** row. It hol
 
 A step is finished once every file it changed is proven to be committed. A finished step disappears on its own.
 
-The proving commit must be newer than the step. It must lie in the current branch (the branch or detached commit of the window's worktree) or in the branch of the step's own worktree. A file is proven in either of two ways:
+The proving commit must be newer than the step. For **Unrecorded changes**, it must be newer than the last edit of their prompt, since they may have happened at any moment after it. The commit must lie in the current branch (the branch or detached commit of the window's worktree), or be an unmerged commit that the view lists. Work that the window can reach in neither way stays listed, because the rows after it build on it. A file is proven in either of two ways:
 
-1. The commit holds the file byte for byte as the step left it.
+1. The commit holds the file byte for byte as the step left it, and the newest commit of its branch has not reverted the change. The change counts as reverted when it would apply to that commit again cleanly and change it. Later work on the same lines therefore never undoes the proof.
 2. A later step of the same worktree changed the file and is proven for it. The later state was built on the earlier one.
 
 - Staged work is not finished. It stays listed and is marked **Staged**.
