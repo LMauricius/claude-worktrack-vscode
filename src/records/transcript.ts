@@ -9,6 +9,19 @@ import { backupPath } from "./locate";
  * lines while scanning).
  */
 
+// --- Utilities ---
+
+/**
+ * ISO form of a record's timestamp, or undefined when it is missing or unreadable.
+ * Why: times are compared as strings (byTime) and parsed for row order and the proof bound. An empty or odd one sorts
+ * wrongly and parses to NaN, so records without a readable time are left out (never guess when something happened).
+ */
+function isoTime(v: unknown): string | undefined {
+    if (typeof v !== "string") return undefined;
+    const ms = Date.parse(v);
+    return Number.isNaN(ms) ? undefined : new Date(ms).toISOString();
+}
+
 /** File state at a checkpoint: the backup copy, or null when the file did not exist yet. */
 export interface Tracked { backup: string | null; time: string }
 
@@ -123,7 +136,11 @@ function snapshot(t: Transcript, line: Buffer, offset: number): void {
     const s = d?.snapshot;
     if (typeof d?.messageId !== "string" || !s || typeof s.trackedFileBackups !== "object") return;
     let cp = t.checkpoints.find(c => c.prompt === d.messageId);
-    if (!cp) t.checkpoints.push(cp = { prompt: d.messageId, time: String(s.timestamp ?? ""), offset, files: new Map() });
+    if (!cp) {
+        const time = isoTime(s.timestamp);
+        if (!time) return; // a checkpoint without a time cannot be ordered
+        t.checkpoints.push(cp = { prompt: d.messageId, time, offset, files: new Map() });
+    }
     for (const [key, v] of Object.entries<any>(s.trackedFileBackups)) {
         // `realParentDir` is the file's real directory; the key is relative to the session's cwd.
         const abs = typeof v?.realParentDir === "string" ? path.join(v.realParentDir, path.basename(key))
@@ -131,7 +148,7 @@ function snapshot(t: Transcript, line: Buffer, offset: number): void {
         if (!abs || cp.files.has(abs)) continue;
         const backup = typeof v?.backupFileName === "string" ? backupPath(t.session, v.backupFileName) : null;
         if (backup === undefined) continue; // unsafe name: drop the file rather than guess
-        cp.files.set(abs, { backup, time: String(v.backupTime ?? s.timestamp ?? "") });
+        cp.files.set(abs, { backup, time: isoTime(v?.backupTime) ?? isoTime(s.timestamp) ?? cp.time });
     }
 }
 
@@ -140,7 +157,7 @@ function prompt(t: Transcript, line: Buffer): void {
     const d = parse(line);
     if (!d || typeof d.uuid !== "string") return;
     if (!t.cwd && typeof d.cwd === "string") t.cwd = d.cwd;
-    if (!t.started && typeof d.timestamp === "string") t.started = d.timestamp;
+    if (!t.started) t.started = isoTime(d.timestamp);
     const c = d.message?.content;
     const text = typeof c === "string" ? c
         : Array.isArray(c) ? c.filter((x: any) => x?.type === "text").map((x: any) => String(x.text)).join("\n") : "";
@@ -211,8 +228,9 @@ export async function readEdits(file: string, ranges: number[], cwd: string | un
         const r = d?.toolUseResult;
         if (!r || typeof r !== "object") return;
         const call = callOf(d);
-        if (!call) return; // a result without its call cannot name a step
-        const base = { time: String(d.timestamp ?? ""), call, offset, end };
+        const time = isoTime(d.timestamp);
+        if (!call || !time) return; // a result without its call cannot name a step, one without a time cannot be placed
+        const base = { time, call, offset, end };
         const f = abs(r.filePath);
         if (f && typeof r.content === "string" && (r.type === "create" || r.type === "update")) edits.push({ ...base, file: f, content: r.content, created: r.type === "create" });
         else if (f && Array.isArray(r.structuredPatch)) edits.push({ ...base, file: f, hunks: r.structuredPatch });
@@ -238,8 +256,8 @@ export async function readEdits(file: string, ranges: number[], cwd: string | un
 export async function readUnknowns(file: string, ranges: number[]): Promise<UnknownAction[]> {
     const out: UnknownAction[] = [];
     await readRanges(file, ranges, (d, offset) => {
-        const call = callOf(d);
-        if (call) out.push({ call, time: String(d.timestamp ?? ""), offset });
+        const call = callOf(d), time = isoTime(d.timestamp);
+        if (call && time) out.push({ call, time, offset });
     });
     return out;
 }

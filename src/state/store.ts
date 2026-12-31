@@ -7,6 +7,8 @@ import type { RowId } from "../types";
  */
 export class Store {
     private readonly closed: Set<RowId>;
+    /** Worktree → number of markStaged calls in this window. Lets clearStaged tell a mark made after its test. */
+    private readonly marks = new Map<string, number>();
 
     constructor(private readonly memento: vscode.Memento) {
         this.closed = new Set(memento.get<RowId[]>("closed", []));
@@ -28,8 +30,17 @@ export class Store {
         return new Map(v && typeof v === "object" && !Array.isArray(v) ? Object.entries(v as Record<RowId, string>) : []);
     }
     markStaged(worktree: string, keys: Map<RowId, string>): Thenable<void> {
+        this.marks.set(worktree, this.stagedVersion(worktree) + 1);
         return this.memento.update(`staged:${worktree}`, Object.fromEntries([...this.staged(worktree), ...keys]));
     }
-    /** Called when the index becomes empty: every Staged mark goes at once. */
-    clearStaged(worktree: string): Thenable<void> { return this.memento.update(`staged:${worktree}`, undefined); }
+    /** Take before testing the index; pass to clearStaged. */
+    stagedVersion(worktree: string): number { return this.marks.get(worktree) ?? 0; }
+    /**
+     * Called when the index was found empty: every Staged mark goes at once. Skipped when a pick marked rows since
+     * `version` was taken, since its index write may have come after the test. Nothing is written when nothing is stored.
+     */
+    clearStaged(worktree: string, version: number): Thenable<void> | undefined {
+        if (version !== this.stagedVersion(worktree) || this.memento.get(`staged:${worktree}`) === undefined) return undefined;
+        return this.memento.update(`staged:${worktree}`, undefined);
+    }
 }

@@ -32,8 +32,13 @@ export interface FileChange {
     after: BlobId | undefined;
     /** Absolute path of the working file that is the after side. */
     disk?: string;
-    /** Mode for a newly created index entry; existing entries keep theirs. */
+    /** Mode after the change (of a deleted file: its last mode). */
     mode: string;
+    /**
+     * Mode before the change, when it is known. A change whose two modes differ changes the mode (three-way, like
+     * the content); without it, an existing index entry keeps its mode and a new one gets `mode`.
+     */
+    beforeMode?: string;
 }
 
 /** Outcome of a pick, computed by the pick engine (convention: Marks predict the pick). */

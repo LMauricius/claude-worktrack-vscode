@@ -118,7 +118,10 @@ function parseRaw(f: string[]): FileChange[] {
     for (let i = 0; i + 1 < f.length; i += 2) {
         const [m1, m2, a, b] = f[i]!.slice(1).split(" ");
         if (m1 === "160000" || m2 === "160000") continue;
-        changes.push({ path: f[i + 1]!, before: ZERO.test(a!) ? undefined : a, after: ZERO.test(b!) ? undefined : b, mode: ZERO.test(m2!) ? m1! : m2! });
+        changes.push({
+            path: f[i + 1]!, before: ZERO.test(a!) ? undefined : a, after: ZERO.test(b!) ? undefined : b,
+            mode: ZERO.test(m2!) ? m1! : m2!, ...(ZERO.test(m1!) ? {} : { beforeMode: m1! }),
+        });
     }
     return changes;
 }
@@ -196,13 +199,24 @@ export async function indexMatchesHead(cwd: string): Promise<boolean> {
     return (await git(cwd, ["diff", "--cached", "--quiet", "--no-ext-diff"], { ok: [0, 1] })).code === 0;
 }
 
-/** Working files that differ from HEAD, plus untracked files that are not ignored. Paths from the worktree root. */
-export async function changedOnDisk(cwd: string): Promise<RepoPath[]> {
+/**
+ * Working files that differ from HEAD (content or mode), plus untracked files that are not ignored. Paths from the
+ * worktree root, each with its working mode as git sees it (`core.fileMode` decides whether the exec bit counts);
+ * undefined for untracked and deleted files, for which git reports none.
+ */
+export async function changedOnDisk(cwd: string): Promise<Map<RepoPath, string | undefined>> {
     const [diff, other] = await Promise.all([
-        git(cwd, ["diff", "HEAD", "--name-only", "-z", "--no-renames", "--no-ext-diff", "--no-relative", "--"]),
+        git(cwd, ["diff", "HEAD", "--raw", "-z", "--no-renames", "--no-abbrev", "--no-ext-diff", "--no-relative", "--"]),
         git(cwd, ["ls-files", "-o", "-z", "--exclude-standard", "--full-name"]),
     ]);
-    return [...fields(diff.out), ...fields(other.out)];
+    const out = new Map<RepoPath, string | undefined>();
+    const f = fields(diff.out);
+    for (let i = 0; i + 1 < f.length; i += 2) {
+        const m2 = f[i]!.slice(1).split(" ")[1]!;
+        out.set(f[i + 1]!, ZERO.test(m2) ? undefined : m2);
+    }
+    for (const p of fields(other.out)) out.set(p, undefined);
+    return out;
 }
 
 /** The subset of `paths` that git ignores. */

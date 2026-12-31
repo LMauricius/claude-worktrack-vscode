@@ -53,6 +53,9 @@ export function leaves(row: Row, window: string, isClosed: (id: string) => boole
 /** Content of a path while folding: a blob, the working file, or absent. */
 type State = { blob: BlobId } | { disk: string } | null;
 
+/** Whether a change changes its file's mode (see FileChange.beforeMode). */
+const changesMode = (c: FileChange): boolean => c.beforeMode !== undefined && c.beforeMode !== c.mode;
+
 /** Bounded caches over immutable keys (pitfalls: every cache has a limit). */
 const merges = new Lru<string, BlobId | null>(5_000);
 const stored = new Lru<string, BlobId>(2_000); // working file version → stored blob
@@ -83,7 +86,7 @@ export async function holds(t: Target, tree: Map<RepoPath, g.Entry>, c: FileChan
     if (entry?.conflicted) return false;
     const head = entry?.blob;
     if (!c.disk && c.after === undefined) return head === undefined; // a deletion
-    if (head === undefined) return false;
+    if (head === undefined || (changesMode(c) && entry!.mode !== c.mode)) return false;
     const after = c.disk ? await storeDisk(t, c.path, c.disk).catch(() => null) : c.after;
     if (!after) return false;
     if (head === after || c.before === undefined) return true; // a created file is held once the tree has it
@@ -104,6 +107,7 @@ export interface Prepared { outcome: Outcome; writes: g.IndexWrite[]; empty: boo
  */
 export async function simulate(t: Target, changes: FileChange[], prepare: boolean): Promise<Prepared> {
     const state = new Map<RepoPath, State>();
+    const modes = new Map<RepoPath, string>(); // mode of each path in `state`
     const conflicts = new Set<RepoPath>();
     // A working file that vanished since the refresh cannot be staged; it counts as a conflict (rare race).
     const blobOf = async (p: RepoPath, s: { blob: BlobId } | { disk: string }) =>
@@ -115,6 +119,11 @@ export async function simulate(t: Target, changes: FileChange[], prepare: boolea
         if (entry?.conflicted) { conflicts.add(p); continue; }
         const cur: State = state.has(p) ? state.get(p)! : entry ? { blob: entry.blob } : null;
         const next: State = c.disk ? { disk: c.disk } : c.after ? { blob: c.after } : null;
+        // Mode, three-way like the content: a mode change applies unless the path's mode so far is a third one.
+        // A path that is absent so far has no mode: a file created after a deletion gets the creation's mode.
+        const curMode = cur === null ? undefined : modes.get(p) ?? entry?.mode;
+        if (changesMode(c) && curMode !== undefined && curMode !== c.beforeMode && curMode !== c.mode) { conflicts.add(p); continue; }
+        modes.set(p, changesMode(c) || curMode === undefined ? c.mode : curMode);
         const curBlob = cur && (await blobOf(p, cur));
         if (conflicts.has(p)) continue;
         if (curBlob === (c.before ?? null)) state.set(p, next); // fast path: the change applies as recorded
@@ -122,21 +131,26 @@ export async function simulate(t: Target, changes: FileChange[], prepare: boolea
             if (next !== cur) conflicts.add(p); // delete vs edit, or edit of a path the index lacks
         } else {
             const theirs = await blobOf(p, next);
-            if (theirs === null || theirs === curBlob) continue; // vanished, or the content already holds the change
+            if (theirs === null) continue; // vanished (a conflict)
+            if (theirs === curBlob) { state.set(p, cur); continue; } // the content holds the change; a mode change may not
             const m = await merge(t, curBlob!, c.before ?? t.empty, theirs);
             if (m === null) conflicts.add(p);
             else state.set(p, { blob: m });
         }
     }
     if (conflicts.size) return { outcome: { kind: "conflicts", files: [...conflicts] }, writes: [], empty: false };
-    const empty = [...state].every(([p, s]) => (s === null ? !t.index.has(p) : "blob" in s && s.blob === t.index.get(p)?.blob));
+    const empty = [...state].every(([p, s]) => {
+        const e = t.index.get(p);
+        return s === null ? !e : "blob" in s && s.blob === e?.blob && modes.get(p) === e.mode;
+    });
     const writes: g.IndexWrite[] = [];
     if (prepare) for (const [p, s] of state) {
         const entry = t.index.get(p);
         if (s === null) { if (entry) writes.push({ path: p, remove: true }); continue; }
         const blob = await blobOf(p, s);
         if (blob === null) return { outcome: { kind: "conflicts", files: [p] }, writes: [], empty: false };
-        if (blob !== entry?.blob) writes.push({ path: p, mode: entry?.mode ?? changes.find(c => c.path === p)!.mode, blob });
+        const mode = modes.get(p)!;
+        if (blob !== entry?.blob || mode !== entry.mode) writes.push({ path: p, mode, blob });
     }
     return { outcome: { kind: "clean" }, writes, empty };
 }

@@ -17,10 +17,20 @@ export function blobUri(worktree: string, blob: BlobId | undefined, path: RepoPa
 export class BlobContent implements vscode.TextDocumentContentProvider {
     /** Worktree paths of the repository, set on every refresh. */
     worktrees = new Set<string>();
+    private settle!: () => void;
+    /**
+     * Settles after the first refresh, failed or not. Why: VS Code restores diff tabs before that refresh has listed
+     * the worktrees, and it does not ask for a refused document again.
+     */
+    private readonly ready = new Promise<void>(r => (this.settle = r));
+
+    /** Called after every refresh; only the first one matters. */
+    refreshed(): void { this.settle(); }
 
     async provideTextDocumentContent(uri: vscode.Uri): Promise<string> {
         const blob = uri.path.split("/")[1] ?? "";
         if (blob === "-") return "";
+        await this.ready;
         if (!OBJECT_ID.test(blob) || !this.worktrees.has(uri.query)) throw new Error("Not a Claude Worktrack document.");
         return (await readBlob(uri.query, blob)).toString("utf8");
     }

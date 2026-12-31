@@ -704,7 +704,8 @@ export async function rebuildSession(file: string, busy: boolean, blobs: Blobs):
             }
         } else ({ rec, bounds } = await lastPrompt(t, subs, cp, busy, blobs));
         for (const [f, b] of bounds) anchors.set(f, b);
-        if (rec.steps.length) prompts.push(rec);
+        // Prompts without steps stay: a follow-up such as "yes, do it" takes its name from the prompt before it.
+        prompts.push(rec);
     }
     prompts.reverse();
     const entry = { key, prompts, transcript: t };

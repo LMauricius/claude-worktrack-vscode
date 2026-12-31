@@ -84,11 +84,12 @@ export function activate(ctx: vscode.ExtensionContext): void {
         const eol = (wt: string): Eol => { let e = eols.get(wt); if (!e) eols.set(wt, (e = eolRules(wt))); return e; };
         const blobs = blobStore(worktrees, eol);
         const sessions = (await Promise.all(files.map(f => rebuildSession(f, busy.has(path.basename(f, ".jsonl")), blobs))))
-            .filter(s => inside(s.transcript.cwd) && s.prompts.length) // the lossy dir name only nominated it
+            .filter(s => inside(s.transcript.cwd) && s.prompts.some(p => p.steps.length)) // the lossy dir name only nominated it
             .map(s => s.prompts)
             .sort((a, b) => Date.parse(a[0]!.time) - Date.parse(b[0]!.time));
 
-        if (await indexMatchesHead(me.path)) await store.clearStaged(me.path);
+        const version = store.stagedVersion(me.path); // before the test: a pick that marks rows after it keeps them
+        if (await indexMatchesHead(me.path)) await store.clearStaged(me.path, version);
         const showClosed = store.showClosed;
         const trees = new Map(await Promise.all(worktrees.map(async w => [w.path, await readTree(w.path, w.head)] as const)));
         const rows = await buildTimeline({ worktrees, window: me.path, trees, main, hideCherryPicked: cfg.get("hideCherryPicked", true), sessions, isClosed: store.isClosed, showClosed, eol });
@@ -107,9 +108,17 @@ export function activate(ctx: vscode.ExtensionContext): void {
         rebuild()
             .then(() => log(`refreshed in ${Date.now() - started} ms`))
             .catch(e => { log(`refresh failed: ${e instanceof Error ? e.stack ?? e.message : String(e)}`); view.message = "Claude Worktrack could not read this repository. Details are in its output."; })
-            .finally(() => { running = false; if (again) { again = false; refresh(); } });
+            .finally(() => { running = false; content.refreshed(); if (again) { again = false; refresh(); } });
     };
-    const schedule = (): void => { clearTimeout(timer); timer = setTimeout(refresh, 500); };
+    // Trailing debounce with a ceiling: each event delays the refresh by 500 ms, but never past 2 s after the first event
+    // of a burst. Why: a file written more often than every 500 ms (a log in a worktree) would hold the view still.
+    let first = 0;
+    const schedule = (): void => {
+        const now = Date.now();
+        if (timer === undefined) first = now;
+        clearTimeout(timer);
+        timer = setTimeout(() => { timer = undefined; refresh(); }, Math.max(0, Math.min(500, first + 2000 - now)));
+    };
     ctx.subscriptions.push({ dispose: () => clearTimeout(timer) },
         vscode.workspace.onDidChangeConfiguration(e => { if (e.affectsConfiguration("worktrack")) schedule(); }));
 

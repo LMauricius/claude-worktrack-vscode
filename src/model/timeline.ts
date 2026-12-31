@@ -340,30 +340,35 @@ function sessionRows(inp: Inputs, wt: Worktree, changes: Change[]): Row[] {
 
 /**
  * Local changes: every working file that differs from what Claude's newest listed step left (or from HEAD when no step
- * touched it). Files whose newest step ends at the disk have nothing left over.
+ * touched it), in content or mode. Files whose newest step ends at the disk have nothing left over.
  */
 async function localRow(inp: Inputs, wt: Worktree, changes: Change[]): Promise<Row> {
     const [listed, tree] = await Promise.all([g.changedOnDisk(wt.path), g.readTree(wt.path, wt.head)]);
-    const refused = await unstageable(wt, listed);
-    const paths = listed.filter(p => !refused.has(p));
     const newest = new Map<string, Change>();
     for (const c of sortBy(changes.filter(c => c.wt === wt), c => c.time)) newest.set(c.rel, c);
-    const claimed = paths.filter(p => newest.has(p));
-    const disk = await diskHashes(inp, wt, claimed);
+    // Candidates: what git lists, and every file of Claude's newest steps. A file restored to HEAD by hand is no longer
+    // listed, yet it undoes the step. Step files have passed the ignore tests already.
+    const candidates = [...new Set([...listed.keys(), ...newest.keys()])];
+    const refused = await unstageable(wt, candidates);
+    const paths = candidates.filter(p => !refused.has(p) && !newest.get(p)?.disk);
+    const disk = await diskHashes(inp, wt, paths.filter(p => newest.has(p)));
     const files: FileChange[] = [];
     for (const p of paths) {
-        const c = newest.get(p);
-        if (c?.disk) continue;
         const abs = path.join(wt.path, p);
         const st = await fs.lstat(abs).catch(() => undefined);
         // Symlinks are not supported yet: never stage a link's target as its content. A directory (submodule, nested
         // repository or worktree) is no blob at all.
         if (st?.isSymbolicLink() || st?.isDirectory()) continue;
-        const base = c ? c.after : tree.get(p)?.blob;
-        if (c && disk.get(p) === base) continue;
+        const c = newest.get(p), head = tree.get(p);
+        // Before: the newest step's end, else HEAD. A step keeps HEAD's mode and creates files as 100644 (stepRow).
+        const base = c ? c.after : head?.blob;
+        const beforeMode = head?.mode ?? (base !== undefined ? "100644" : undefined);
         if (!st && base === undefined) continue;
-        const mode = tree.get(p)?.mode ?? (st && st.mode & 0o111 ? "100755" : "100644");
-        files.push({ path: p, before: base, after: undefined, mode, ...(st ? { disk: abs } : {}) });
+        // After: the mode git reports; a tracked file it does not list still has HEAD's, an untracked one its exec bit.
+        const mode = !st ? beforeMode ?? "100644"
+            : listed.get(p) ?? (head && !listed.has(p) ? head.mode : st.mode & 0o111 ? "100755" : "100644");
+        if (c && st && disk.get(p) === base && mode === beforeMode) continue;
+        files.push({ path: p, before: base, after: undefined, mode, ...(beforeMode ? { beforeMode } : {}), ...(st ? { disk: abs } : {}) });
     }
     return withFiles(row("local", `l:${wt.path}`, "Local changes", wt.path, { origin: "hand", changes: files, order: Infinity, tooltip: "Changes in this worktree that Claude did not make." }));
 }
