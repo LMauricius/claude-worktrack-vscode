@@ -191,9 +191,9 @@ async function lastPrompt(t: Transcript, subs: Transcript[], cp: Checkpoint, bus
 | Unrecorded changes | `step` | `u:<wt>:<session>:<prompt>` | next checkpoint time | hand |
 
 - `prune` compacts a prompt with one child, as it does for sessions. A session with one prompt that has one step collapses into `Session › Prompt › Step`.
-- Current keeps its id when the session goes idle, so a closed or staged Current stays closed or staged.
+- Current keeps its id when the session goes idle, so a hidden or staged Current stays hidden or staged.
 - Edits before the first narration of a subagent form a step named after the subagent's task.
-- Ids of the old prompt leaves (`p:`) now name groups. Stored closed and staged ids of prompts no longer match any leaf. The extension has not been released, so there is no migration.
+- Ids of the old prompt leaves (`p:`) now name groups. Stored hidden and staged ids of prompts no longer match any leaf. The extension has not been released, so there is no migration.
 - The pick engine, marks and finished-work proof stay unchanged: steps are plain leaves with one change per path, and a prompt's fold equals its old single change.
 
 ## Edits (one thematic diff each)

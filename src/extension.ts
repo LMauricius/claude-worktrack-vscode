@@ -106,7 +106,7 @@ export function activate(ctx: vscode.ExtensionContext): void {
             return;
         }
         const cfg = vscode.workspace.getConfiguration("worktrack");
-        const { rows, marks: m } = await collect(at, { mainBranch: cfg.get("mainBranch", ""), hideCherryPicked: cfg.get("hideCherryPicked", true) }, store);
+        const { rows, marks: m } = await collect(at, { mainBranch: cfg.get("mainBranch", ""), hideCommitsInMain: cfg.get("hideCommitsInMain", true) }, store);
         // --- Render ---
         content.worktrees = new Set(at.worktrees.map(w => w.path));
         tree.update(rows, m);

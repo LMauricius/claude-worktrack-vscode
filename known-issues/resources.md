@@ -25,10 +25,10 @@ Each entry states what goes wrong, why, and what is planned. **Accepted** marks 
 - **Cause:** `scans` in `src/records/transcript.ts` is a plain `Map`. `empties` in `src/git/git.ts` is one too, and it also keeps a failed lookup of the empty blob for good.
 - **Fix:** turn `scans` into an `Lru`, as the other caches are. Remove an entry of `empties` when its promise rejects.
 
-## Closed rows are never forgotten
+## Hidden rows are never forgotten
 
-- **Scope:** the stored closed rows.
-- **Symptom:** the stored list keeps the ids of rows that left the view long ago, and the whole list is rewritten on every close.
+- **Scope:** the stored hidden rows.
+- **Symptom:** the stored list keeps the ids of rows that left the view long ago, and the whole list is rewritten on every hide.
 - **Cause:** `Store` never prunes ids, since other windows may still show them.
 - **Fix:** store each id with the time it was last shown. A refresh updates that time for the rows it lists, and ids not shown for 90 days are dropped.
 

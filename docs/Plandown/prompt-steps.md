@@ -1,7 +1,7 @@
 # [Feature] Prompt steps
     done: true
 
-A single prompt often makes several changes. Its work is split into steps, so that you can read, pick and close each change on its own. Steps are rebuilt from the edits recorded in the session's transcript, between the two checkpoints that frame the prompt.
+A single prompt often makes several changes. Its work is split into steps, so that you can read, pick and hide each change on its own. Steps are rebuilt from the edits recorded in the session's transcript, between the two checkpoints that frame the prompt.
 
 Parent:
 - [Feature] Claude timeline

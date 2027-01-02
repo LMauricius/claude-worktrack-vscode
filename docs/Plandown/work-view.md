@@ -42,8 +42,8 @@ You choose which agents are listed: running, recently active, or all.
 
 - Commits that Claude made in a linked worktree and that are missing from the main branch are listed first, oldest first, across all repositories. Each shows its worktree and branch. You can change which branch counts as main.
 - Commits of the main worktree and commits made by a person are not listed. The git graph already shows them.
-- Commits whose changes were already cherry-picked into the main branch are hidden. This can be turned off.
-- A commit leaves the list by these rules or by being closed. It can be marked Staged, but never Possibly merged.
+- Commits whose changes the main branch already holds are left out. This can be turned off.
+- A commit leaves the list by these rules or by being hidden. It can be marked Staged, but never Possibly merged.
 
 ### [Behavior] Commits that the current branch holds
     done: false
@@ -72,12 +72,12 @@ Changed files can also show as a folder tree.
 ## [Behavior] Row order
     done: true
 
-Rows are in time order. A pick never reorders them. Only their marks change. Finished and closed rows leave.
+Rows are in time order. A pick never reorders them. Only their marks change. Finished and hidden rows leave.
 
 ## [Behavior] Work outside worktrees
     done: false
 
-Changes Claude makes to files under no worktree are listed separately. Nothing marks them as finished, so they stay for a limited time. They cannot be picked, but they can be closed.
+Changes Claude makes to files under no worktree are listed separately. Nothing marks them as finished, so they stay for a limited time. They cannot be picked, but they can be hidden.
 
 ## [Behavior] Navigation
     done: true

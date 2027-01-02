@@ -41,7 +41,7 @@ The proving commit must be newer than the step. For **Unrecorded changes**, it m
 A file is also proven when the newest commit of the current branch holds it byte for byte as the step left it, however old that commit is. This covers a file that was changed and changed back: nothing of it is left to pick.
 
 - Staged work is not finished. It stays listed and is marked **Staged**.
-- A step that is not finished leaves the list only when you close it or, if it is gone work, when it expires.
+- A step that is not finished leaves the list only when you hide it or, if it is gone work, when it expires.
 - Files ignored by git are never listed.
 
 ### [Behavior] Staged work proven by its commit
@@ -54,7 +54,7 @@ A file is also proven when the step was marked **Staged** when the commit was ma
 
 A step or a **Local changes** row is marked **Possibly merged** when it is not finished, yet its whole change is held by the index of its repository's home worktree, by the newest commit of the current branch, or by the newest commit of its own worktree's branch. This is the fallback for every case that cannot be proven, such as a change that was staged or committed by hand after further edits.
 
-- The step stays listed until you close it.
+- The step stays listed until you hide it.
 - The mark is removed as soon as none of them holds the change any more.
 - The step can still be picked, like any other row.
 
@@ -67,7 +67,7 @@ Follows:
 Work that left the disk without being committed (stashed, discarded or checked out again) is gone. It stays in its place on the timeline.
 
 - You can pick it like any other step.
-- You can close it like any other step.
+- You can hide it like any other step.
 - It expires after a set number of days (30 by default).
 
 Work that Claude later rewrote is not gone, and neither is work that was ever committed.

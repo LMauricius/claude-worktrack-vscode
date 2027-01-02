@@ -16,7 +16,7 @@ Follows:
     done: true
 
 - A session, prompt or unit of work is picked as one change.
-- Gone work and closed rows are left out of a group. Pick gone work row by row.
+- Gone work and hidden rows are left out of a group. Pick gone work row by row.
 - Rows marked **Staged** are left out too, so a group pick stages only the work that is still open. To stage such a row again, pick it by itself.
 - Rows marked **Possibly merged** are picked with the group, since nothing proves that the index holds them. A part that the index already holds stages nothing.
 - Commits of a home worktree are never picked, since its branch already has them.
@@ -66,7 +66,7 @@ When the change conflicts by itself but applies cleanly together with the earlie
 
 The earlier work is found file by file. Starting at each conflicting file, the pick goes back through the rows that changed the file before, newest first, until it reaches a state that the index already holds. Staging a row stages all of its files, so the other files of every row found are followed back as well.
 
-- Closed rows are passed over. They are never staged, but the rows before them still count.
+- Hidden rows are passed over. They are never staged, but the rows before them still count.
 - The earlier work of a group leaves out the rows of the group itself.
 - **Include earlier work** adds the names of the earlier rows to the commit message box, in the order they were made, before the name of the picked row. Each name goes only to the repositories that its row changes.
 

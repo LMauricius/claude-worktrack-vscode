@@ -51,8 +51,8 @@ const LEAVES = new Set(["commit", "step", "current", "local"]);
 export const isLeaf = (r: Row): boolean => LEAVES.has(r.kind);
 
 /**
- * Every leaf id under a row, closed ones and the window's own commits included.
- * Why: Close, Reopen and the closed mark concern all rows of a group, not only those a pick applies.
+ * Every leaf id under a row, hidden ones and the window's own commits included.
+ * Why: Hide, Unhide and the Hidden mark concern all rows of a group, not only those a pick applies.
  */
 export function allLeaves(row: Row): string[] {
     return isLeaf(row) ? [row.id] : row.children.flatMap(allLeaves);
@@ -60,7 +60,7 @@ export function allLeaves(row: Row): string[] {
 
 /**
  * Leaves a pick of `row` applies, in fold order (a stable sort: lanes of one step keep their order). Groups leave out
- * the leaves `skip` names (closed ones; for a pick also staged ones, see marks.taken). A leaf is
+ * the leaves `skip` names (hidden ones; for a pick also staged ones, see marks.taken). A leaf is
  * always its own pick. Commits are only listed for linked worktrees, whose branches the home worktrees lack.
  */
 export function leaves(row: Row, skip: (id: string) => boolean): Row[] {
@@ -204,10 +204,10 @@ export async function simulateAll(ts: Targets, changes: FileChange[], prepare: b
 /**
  * Earlier rows that `ls` was made on and that the indexes lack, in fold order (design: Earlier work found through
  * links). Walks back from `start` along `from` links. A file's walk stops at a row whose after side its target's index
- * holds, at a row of `ls`, at a change already walked, or where the links end. Closed rows are passed over. A row
+ * holds, at a row of `ls`, at a change already walked, or where the links end. Hidden rows are passed over. A row
  * taken adds all its changes to the walk, since staging it stages all its files. Each change is walked once.
  */
-function ancestry(ts: Targets, ls: Row[], start: FileChange[], isClosed: (id: string) => boolean): Row[] {
+function ancestry(ts: Targets, ls: Row[], start: FileChange[], isHidden: (id: string) => boolean): Row[] {
     const own = new Set(ls.map(l => l.id));
     const seen = new Set<FileChange>(), out = new Map<string, Row>();
     const todo = [...start];
@@ -218,7 +218,7 @@ function ancestry(ts: Targets, ls: Row[], start: FileChange[], isClosed: (id: st
             seen.add(change);
             const t = ts.get(change.worktree);
             if (!t || t.index.get(change.path)?.blob === change.after) break; // the index holds this state (or no target)
-            if (isClosed(row.id)) continue; // passed over: the rows before it still count
+            if (isHidden(row.id)) continue; // passed over: the rows before it still count
             if (!out.has(row.id)) { out.set(row.id, row); todo.push(...row.changes); }
             break; // this change is in `todo` now, and walks on from there
         }
@@ -237,13 +237,13 @@ export type Verdict =
     | { kind: "needs"; plan: Plan; earlier: Row[] }
     | { kind: "conflicts"; files: string[] };
 
-export async function judge(ts: Targets, ls: Row[], isClosed: (id: string) => boolean, prepare: boolean): Promise<Verdict> {
+export async function judge(ts: Targets, ls: Row[], isHidden: (id: string) => boolean, prepare: boolean): Promise<Verdict> {
     const alone = await simulateAll(ts, ls.flatMap(l => l.changes), prepare);
     if (alone.outcome.kind === "clean") return { kind: "clean", plan: alone };
     // Walk only from the conflicting files; conflict paths are absolute, below each change's target.
     const files = new Set(alone.outcome.files);
     const start = ls.flatMap(l => l.changes.filter(c => { const t = ts.get(c.worktree); return t && files.has(path.join(t.cwd, c.path)); }));
-    const earlier = ancestry(ts, ls, start, isClosed);
+    const earlier = ancestry(ts, ls, start, isHidden);
     if (!earlier.length) return { kind: "conflicts", files: alone.outcome.files };
     // Earlier rows first: a stable sort keeps them ahead of picked rows that share their fold position.
     const plan = await simulateAll(ts, [...earlier, ...ls].sort((a, b) => a.order - b.order).flatMap(l => l.changes), prepare);

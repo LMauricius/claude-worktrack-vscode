@@ -41,14 +41,14 @@ Within a priority, the entries are in the planned order of work. The accepted li
 1. [Every worktree is watched recursively](resources.md#every-worktree-is-watched-recursively)
 2. [The first scan opens all transcripts at once](resources.md#the-first-scan-opens-all-transcripts-at-once)
 3. [Two caches have no limit](resources.md#two-caches-have-no-limit)
-4. [Closed rows are never forgotten](resources.md#closed-rows-are-never-forgotten)
+4. [Hidden rows are never forgotten](resources.md#hidden-rows-are-never-forgotten)
 5. [A closed prompt reads overlapping subagents in full](resources.md#a-closed-prompt-reads-overlapping-subagents-in-full)
 6. [Every refresh reads a log per repository and session](workspace.md#every-refresh-reads-a-log-per-repository-and-session)
 7. [Refresh frequency while Claude works](view.md#refresh-frequency-while-claude-works) (measure first)
 
 ## Decisions needed
 
-- [Closed rows are stored per workspace](view.md#closed-rows-are-stored-per-workspace)
+- [Hidden rows are stored per workspace](view.md#hidden-rows-are-stored-per-workspace)
 
 ## Accepted limits
 

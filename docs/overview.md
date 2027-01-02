@@ -6,7 +6,7 @@ Claude Code can change a lot of code in a short time, across several sessions, s
 
 It rests on three promises:
 
-1. **Nothing is lost from sight.** Work stays listed until you close it or it is proven to be committed. Staging only marks it. Work that is no longer on disk stays until it is closed or expires.
+1. **Nothing is lost from sight.** Work stays listed until you hide it or it is proven to be committed. Staging only marks it. Work that is no longer on disk stays until it is hidden or expires.
 2. **Nothing of yours is put at risk.** Picking work only stages it. Your files are never touched.
 3. **You write the history.** Claude Worktrack creates no commits, branches or stashes.
 
@@ -54,10 +54,10 @@ The mark of a row tells you what happens when you pick it: it applies cleanly, i
 | Possibly merged | The mark (purple, struck through) of work that a commit seems to contain, without proof. It stays listed. |
 | Row           | One line of the view.                                                                                |
 | Group         | A row that holds other rows: a session, a prompt or a unit of work.                                  |
-| Command       | Something you run on a row from its context menu, such as **Pick**, **Close**, **Reopen** or **Show**. **Pick** is also a button shown on hover. |
+| Command       | Something you run on a row from its context menu, such as **Pick**, **Hide**, **Unhide** or **Show**. **Pick** is also a button shown on hover. |
 | Pick          | The command that stages a row's change. "A pick" is one run of it.                                   |
 | Mark          | The color and text of a row that predict its pick, or tell that the work was already taken.          |
-| Close         | The command that hides a row from the list. **Reopen** brings it back.                               |
+| Hide          | The command that takes a row out of the list. **Unhide** brings it back.                             |
 
 ## Specification
 
@@ -71,7 +71,7 @@ Every task has a `done` property. It tells whether the task's own text is implem
 | Steps, Current, local changes and gone work | [claude-timeline.md](Plandown/claude-timeline.md) |
 | Splitting a prompt into steps               | [prompt-steps.md](Plandown/prompt-steps.md)       |
 | Staging work                                | [pick.md](Plandown/pick.md)                       |
-| Hiding work                                 | [close.md](Plandown/close.md)                     |
+| Hiding work                                 | [hide.md](Plandown/hide.md)                       |
 | Jumping to a session or worktree            | [show.md](Plandown/show.md)                       |
 | Rules that apply everywhere                 | [conventions.md](Plandown/conventions.md)         |
 | How parts are implemented, and why          | [design/](Plandown/design/)                       |

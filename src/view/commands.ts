@@ -62,14 +62,14 @@ function refuseConflict(row: Row, conflicts: string[]): void {
 async function pick(app: App, row: Row): Promise<void> {
     const layout = app.layout();
     if (!layout) return;
-    const ls = leaves(row, taken(app.marks(), app.store.isClosed));
+    const ls = leaves(row, taken(app.marks(), app.store.isHidden));
     if (!ls.length) {
-        void vscode.window.showInformationMessage(`Nothing to pick in "${row.name}": every row in it is staged or closed.`);
+        void vscode.window.showInformationMessage(`Nothing to pick in "${row.name}": every row in it is staged or hidden.`);
         return;
     }
     try {
         let ts = await targets(layout);
-        const v = await judge(ts, ls, app.store.isClosed, true);
+        const v = await judge(ts, ls, app.store.isHidden, true);
         if (v.kind === "conflicts") { refuseConflict(row, v.files); return; }
         let plan: Plan = v.plan, picked = ls;
         if (v.kind === "needs") {
@@ -180,20 +180,20 @@ export async function offerHooks(app: App, memento: vscode.Memento): Promise<voi
 }
 
 export function registerCommands(ctx: vscode.ExtensionContext, app: App): void {
-    const showClosed = async (on: boolean) => {
-        await app.store.setShowClosed(on);
-        await vscode.commands.executeCommand("setContext", "worktrack.showClosed", on);
+    const showHidden = async (on: boolean) => {
+        await app.store.setShowHidden(on);
+        await vscode.commands.executeCommand("setContext", "worktrack.showHidden", on);
         app.refresh();
     };
-    void vscode.commands.executeCommand("setContext", "worktrack.showClosed", app.store.showClosed);
+    void vscode.commands.executeCommand("setContext", "worktrack.showHidden", app.store.showHidden);
     const commands: Record<string, (...args: any[]) => unknown> = {
         "worktrack.pick": (row: Row) => pick(app, row),
-        // Editing rows cannot be closed; a group closes the rows it holds now, later work is listed as usual.
-        "worktrack.close": async (row: Row) => { await app.store.close(allLeaves(row)); app.refresh(); },
-        "worktrack.reopen": async (row: Row) => { await app.store.reopen(allLeaves(row)); app.refresh(); },
+        // Editing rows cannot be hidden; a group hides the rows it holds now, later work is listed as usual.
+        "worktrack.hide": async (row: Row) => { await app.store.hide(allLeaves(row)); app.refresh(); },
+        "worktrack.unhide": async (row: Row) => { await app.store.unhide(allLeaves(row)); app.refresh(); },
         "worktrack.show": (row: Row) => row.worktree && vscode.commands.executeCommand("vscode.openFolder", vscode.Uri.file(row.worktree), { forceNewWindow: true }),
-        "worktrack.showClosed": () => showClosed(true),
-        "worktrack.hideClosed": () => showClosed(false),
+        "worktrack.showHidden": () => showHidden(true),
+        "worktrack.hideHidden": () => showHidden(false),
         "worktrack.openDiff": (row: Row, preview?: boolean) => openDiff(row, preview === true),
         "worktrack.openFile": (row: Row) => vscode.window.showTextDocument(vscode.Uri.file(path.join(row.changes[0]!.worktree, row.changes[0]!.path)))
             .then(undefined, () => vscode.window.showInformationMessage("The file does not exist on disk.")),

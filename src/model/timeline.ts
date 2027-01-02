@@ -23,12 +23,12 @@ export interface Inputs {
     trees: Map<string, Map<RepoPath, g.Entry>>;
     /** Main branch of each repository (common dir). */
     main: Map<string, string | undefined>;
-    hideCherryPicked: boolean;
+    hideCommitsInMain: boolean;
     /** Prompts of every session, each list in time order. */
     /** Per session: its name as /resume shows it (undefined: none yet), and its prompts. */
     sessions: { title: string | undefined; prompts: PromptRec[] }[];
-    isClosed(id: string): boolean;
-    showClosed: boolean;
+    isHidden(id: string): boolean;
+    showHidden: boolean;
     /** Hash mode rules of a worktree for this refresh (see g.EolMode). */
     eol(worktree: string): g.Eol;
 }
@@ -284,7 +284,7 @@ function part(name: string): string {
 }
 
 /**
- * Hide closed leaves (unless shown) and empty groups. A session or prompt with one row is replaced by it, its name in
+ ** Leave out hidden leaves (unless shown) and empty groups. A session or prompt with one row is replaced by it, its name in
  * front (compact folders), cut by `part`; a name that the child already starts with, or that `above` (the row the
  * group sits in) already shows, is not repeated. Why `above`: a session may take its first prompt's name. A cut name
  * is shown whole in the tooltip.
@@ -306,7 +306,7 @@ function prune(inp: Inputs, rows: Row[], above?: string): Row[] {
                 continue;
             }
             r.editing = r.children.some(c => c.editing);
-        } else if (!inp.showClosed && inp.isClosed(r.id)) continue;
+        } else if (!inp.showHidden && inp.isHidden(r.id)) continue;
         out.push(r);
     }
     return out;
@@ -324,7 +324,7 @@ async function commitRows(inp: Inputs, wt: Worktree): Promise<Listed> {
     const states = new Map<string, number>();
     const main = inp.main.get(wt.repo);
     if (!main || wt.isMain || wt.home) return { rows: [], states };
-    const list = (await g.unmergedCommits(wt.path, main, wt.head, inp.hideCherryPicked)).filter(c => c.claude);
+    const list = (await g.unmergedCommits(wt.path, main, wt.head, inp.hideCommitsInMain)).filter(c => c.claude);
     const { description } = linked(wt);
     const rows = await Promise.all(list.map(async (c, i) => {
         let changes = commitFiles.get(c.sha);
@@ -457,7 +457,7 @@ async function localRows(inp: Inputs, changes: Change[]): Promise<Row[]> {
 /**
  * Link every change to the change before it of the same worktree and path, when it starts exactly where that one
  * ended (design: Earlier work found through links). Leaves in fold order: commits, steps by first edit, local
- * changes. Runs before `prune`, so closed rows link too. One pass; a link is a pointer, not a lookup.
+ * changes. Runs before `prune`, so hidden rows link too. One pass; a link is a pointer, not a lookup.
  */
 function link(rows: Row[]): void {
     const leaves: Row[] = [];

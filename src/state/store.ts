@@ -2,24 +2,24 @@ import type * as vscode from "vscode";
 import type { RowId } from "../types";
 
 /**
- * Persistent view state in workspace storage: closed rows, Staged marks (per worktree index) and the Show Closed switch.
+ * Persistent view state in workspace storage: hidden rows, Staged marks (per worktree index) and the Show Hidden switch.
  * Ids are only ever added or removed by the user's commands, never pruned (other windows may still show them).
  */
 export class Store {
-    private readonly closed: Set<RowId>;
+    private readonly hidden: Set<RowId>;
     /** Worktree → number of markStaged calls in this window. Lets clearStaged tell a mark made after its test. */
     private readonly marks = new Map<string, number>();
 
     constructor(private readonly memento: vscode.Memento) {
-        this.closed = new Set(memento.get<RowId[]>("closed", []));
+        this.hidden = new Set(memento.get<RowId[]>("hidden", []));
     }
 
-    get showClosed(): boolean { return this.memento.get("showClosed", false); }
-    setShowClosed(on: boolean): Thenable<void> { return this.memento.update("showClosed", on); }
+    get showHidden(): boolean { return this.memento.get("showHidden", false); }
+    setShowHidden(on: boolean): Thenable<void> { return this.memento.update("showHidden", on); }
 
-    isClosed = (id: RowId): boolean => this.closed.has(id);
-    close(ids: RowId[]): Thenable<void> { ids.forEach(i => this.closed.add(i)); return this.memento.update("closed", [...this.closed]); }
-    reopen(ids: RowId[]): Thenable<void> { ids.forEach(i => this.closed.delete(i)); return this.memento.update("closed", [...this.closed]); }
+    isHidden = (id: RowId): boolean => this.hidden.has(id);
+    hide(ids: RowId[]): Thenable<void> { ids.forEach(i => this.hidden.add(i)); return this.memento.update("hidden", [...this.hidden]); }
+    unhide(ids: RowId[]): Thenable<void> { ids.forEach(i => this.hidden.delete(i)); return this.memento.update("hidden", [...this.hidden]); }
 
     /**
      * Staged marks: row id → key of the change the pick staged (engine.changeKey). A mark whose key no longer matches

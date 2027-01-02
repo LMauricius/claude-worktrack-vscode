@@ -8,7 +8,7 @@ export type BlobId = string;
 /** Repository-relative path with forward slashes. */
 export type RepoPath = string;
 
-/** Stable row identity. Survives restarts (closed rows, Staged marks are keyed by it). */
+/** Stable row identity. Survives restarts (hidden rows, Staged marks are keyed by it). */
 export type RowId = string;
 
 export interface Worktree {
@@ -53,7 +53,7 @@ export interface FileChange {
     from?: Link;
 }
 
-/** A leaf and one of its changes. Holds the row itself, so closed and hidden rows stay reachable. */
+/** A leaf and one of its changes. Holds the row itself, so hidden and pruned rows stay reachable. */
 export interface Link { row: Row; change: FileChange }
 
 /** Outcome of a pick, computed by the pick engine (convention: Marks predict the pick). Conflict paths are absolute. */
@@ -63,9 +63,9 @@ export type Outcome =
 
 /**
  * Mark = color + text of a row (convention: Marks predict the pick). `color` is a theme color id. `struck`: the name is
- * struck through (Staged, Possibly merged, Closed).
+ * struck through (Staged, Possibly merged, Hidden).
  */
-export interface Mark { text: string; color: string | undefined; closed?: boolean; struck?: boolean }
+export interface Mark { text: string; color: string | undefined; hidden?: boolean; struck?: boolean }
 
 export type RowKind = "commit" | "session" | "prompt" | "step" | "current" | "local" | "file";
 

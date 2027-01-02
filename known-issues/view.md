@@ -46,17 +46,17 @@ Each entry states what goes wrong, why, and what is planned. **Accepted** marks 
 - **Cause:** `prune` in `src/model/timeline.ts` moves the child up and changes only its name.
 - **Fix:** `prune` records the replaced group's kind and origin on the child (for example as `Row.shownAs`). `src/view/tree.ts` takes the icon from it when it is present. With nested replacements, the outermost group wins.
 
-## Closed rows are stored per workspace
+## Hidden rows are stored per workspace
 
 - **Scope:** windows on different worktrees of one repository, and workspaces that share repositories.
-- **Symptom:** a row closed in one window stays open in a window on another worktree.
-- **Cause:** `Store` keeps the closed rows in the workspace's memento.
-- **Decision needed:** the specification does not say whether closed rows are shared between the windows of a repository. If they should be, the closed rows move to a file in the common git directory, next to the snapshot stores.
+- **Symptom:** a row hidden in one window stays listed in a window on another worktree.
+- **Cause:** `Store` keeps the hidden rows in the workspace's memento.
+- **Decision needed:** the specification does not say whether hidden rows are shared between the windows of a repository. If they should be, the hidden rows move to a file in the common git directory, next to the snapshot stores.
 
 ## Old, unproven steps stay listed
 
 - **Scope:** steps whose result was committed only after further edits.
-- **Symptom:** such a step is never proven finished. When the commit also edited the lines next to the step's change, the step shows as Conflicts until it is closed.
+- **Symptom:** such a step is never proven finished. When the commit also edited the lines next to the step's change, the step shows as Conflicts until it is hidden.
 - **Cause:** a step is marked Possibly merged only when the commit holds the change by a clean reverse merge. `git merge-file` treats edits on adjacent lines as conflicting.
 - **Accepted:** closing the row removes it, and no weaker test would keep the mark honest.
 
@@ -76,7 +76,7 @@ Each entry states what goes wrong, why, and what is planned. **Accepted** marks 
 
 ## Struck-through names are drawn with a combining character
 
-- **Scope:** rows marked Staged, Possibly merged or Closed.
+- **Scope:** rows marked Staged, Possibly merged or Hidden.
 - **Symptom:** type-to-find in the tree does not match a struck-through name. The stroke may look uneven or broken in some fonts, and copying the name copies the stroke characters too.
 - **Cause:** the VS Code tree API has no strikethrough. `strike` in `src/view/tree.ts` appends U+0336 after every character of the label. Screen readers get the plain name through `accessibilityInformation`.
 - **Fix:** switch to a native strikethrough once the stable API offers one.

@@ -28,7 +28,7 @@ Implements:
 | Home worktree | The discovered root of a repository. When two discovered roots belong to one repository (two workspace folders on two of its worktrees), the one of the earlier workspace folder is home, and the other one is linked. |
 | Layout | No worktree rows. The top level holds the unmerged commits of linked worktrees (oldest first, across all repositories), then the sessions (by their first prompt), then the Local changes rows. |
 | Splitting a step | A step becomes one row for its home part and one row for each linked worktree it changed, in this order. They are consecutive, since each takes the step's time and the next fold positions. A row of linked work is named `<step> · <worktree>`. Why: parts of two worktrees of one repository pick into the same index and may touch the same paths; one row could not fold them. |
-| Row ids | `e:<lane>:<session>:<step>`, where the lane is empty for the home part and the worktree path for linked work. The same holds for `u:`, `c:` and `l:` rows. Closed rows and Staged marks of home rows, which carried the worktree path, are lost once. |
+| Row ids | `e:<lane>:<session>:<step>`, where the lane is empty for the home part and the worktree path for linked work. The same holds for `u:`, `c:` and `l:` rows. Hidden rows and Staged marks of home rows, which carried the worktree path, are lost once. |
 | Rows of linked work | Their description names the worktree and its branch, before the mark. They carry the worktree, so **Show** applies to them. The busy count of a worktree is no longer shown. |
 | Local changes | One row for all home worktrees. Each linked worktree with changes has its own row, `Local changes · <worktree>`, after it. |
 | File rows | A file's description is its folder relative to the workspace folder that holds it (`asRelativePath`), so files of several repositories stay apart. |
@@ -179,7 +179,7 @@ export function commit(plan: Plan): Promise<void> {}
 export function byTarget(ts: Targets, changes: FileChange[]): Map<Target, FileChange[]> {}
 
 /** Leaves of a pick; commits of a home worktree are skipped, since its branch has them. */
-export function leaves(row: Row, isClosed: (id: string) => boolean): Row[] {}
+export function leaves(row: Row, isHidden: (id: string) => boolean): Row[] {}
 ```
 
 `simulate` and `changeKey` stay per target. `changeKey` is called with the leaf's changes of one target.

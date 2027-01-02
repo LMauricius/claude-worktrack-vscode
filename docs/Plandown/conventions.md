@@ -36,17 +36,17 @@ The state of the work replaces or alters that color:
 | Staged          | Blue, name struck through           | A pick has put the work into the index.                                         |
 | Possibly merged | Purple, name struck through         | The index or a commit seems to contain the work, but nothing proves it.         |
 | Gone            | The row's color, faded              | The work is no longer on disk.                                                  |
-| Closed          | The row's color, name struck through | You closed the row. It is visible only while closed rows are shown.             |
+| Hidden          | The row's color, name struck through | You hid the row. It is visible only while hidden rows are shown.                |
 
-Each of the five colors (green, red, yellow, blue, purple) has exactly one meaning. Fading combines with any of them. Striking through marks work that is taken or set aside (Staged, Possibly merged and Closed), so it combines with any color as well.
+Each of the five colors (green, red, yellow, blue, purple) has exactly one meaning. Fading combines with any of them. Striking through marks work that is taken or set aside (Staged, Possibly merged and Hidden), so it combines with any color as well.
 
 - An outcome is computed exactly as the pick would run, into the same worktree. A group is judged as the one change it applies.
 - Editing has the highest priority. It spreads to the groups and the worktree above the row. Staged comes next, then Possibly merged.
 - A group is Staged when every row in it is Staged. The same holds for Possibly merged. Any other mix leaves the group with its own outcome.
-- That outcome is computed from the rows that are neither Staged nor closed, since a pick of the group leaves those out.
+- That outcome is computed from the rows that are neither Staged nor hidden, since a pick of the group leaves those out.
 - A row whose pick would stage nothing is Possibly merged too, since the index already holds its whole change. This covers a group whose rows cancel out, such as a file that was created and later deleted.
-- A gone or closed row never changes the color of its groups. It is not counted in the rule above either.
-- The text names the state and the outcome. An editing, staged or possibly merged row has no outcome to name. A closed row adds the word "Closed".
+- A gone or hidden row never changes the color of its groups. It is not counted in the rule above either.
+- The text names the state and the outcome. An editing, staged or possibly merged row has no outcome to name. A hidden row adds the word "Hidden".
 
 Follows:
 - [Convention] One command, one behavior

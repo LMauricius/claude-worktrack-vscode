@@ -5,13 +5,13 @@ import { rowUri } from "./marks";
 
 /**
  * TreeDataProvider for `worktrack.work`. It only maps prepared rows to tree items.
- * contextValue carries capability words (pickable, closable, closed, showable, file) used by package.json menus.
+ * contextValue carries capability words (pickable, hideable, hidden, showable, file) used by package.json menus.
  * Clicking a row only expands it; a file click previews its diff. Nothing on click writes anything.
  */
 
 /**
  * Strike a label through. VS Code's tree API has no strikethrough, so a combining long stroke (U+0336) follows every
- * code point (spread, so that surrogate pairs stay whole). Why: Staged, Possibly merged and Closed rows are struck
+ * code point (spread, so that surrogate pairs stay whole). Why: Staged, Possibly merged and Hidden rows are struck
  * through (convention: Marks predict the pick). Type-to-find no longer matches such a label; screen readers get the
  * plain name through accessibilityInformation.
  */
@@ -66,10 +66,10 @@ export class WorkTree implements vscode.TreeDataProvider<Row> {
         item.iconPath = new vscode.ThemeIcon(icon ?? "circle-outline");
         item.description = [row.description, mark?.text].filter(Boolean).join(" · ");
         const words = [];
-        if (mark?.closed) words.push("closed");
+        if (mark?.hidden) words.push("hidden");
         else {
             words.push("pickable");
-            if (!row.editing && row.kind !== "local") words.push("closable");
+            if (!row.editing && row.kind !== "local") words.push("hideable");
         }
         if (row.worktree) words.push("showable"); // linked work: Show opens its worktree
         item.contextValue = words.join(" ");

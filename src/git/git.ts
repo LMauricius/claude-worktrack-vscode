@@ -106,8 +106,8 @@ export async function mainBranch(cwd: string, setting: string): Promise<string |
 export interface CommitInfo { sha: string; subject: string; claude: boolean; time: number }
 
 /** Non-merge commits on `head` missing from `main`, oldest first. Optionally hides patches main already has. */
-export async function unmergedCommits(cwd: string, main: string, head: string, hideCherryPicked: boolean): Promise<CommitInfo[]> {
-    const range = hideCherryPicked ? ["--cherry-pick", "--right-only", `${main}...${head}`] : [`${main}..${head}`];
+export async function unmergedCommits(cwd: string, main: string, head: string, hideCommitsInMain: boolean): Promise<CommitInfo[]> {
+    const range = hideCommitsInMain ? ["--cherry-pick", "--right-only", `${main}...${head}`] : [`${main}..${head}`];
     const out = (await git(cwd, ["log", "-z", "--reverse", "--no-merges", "--format=%H%x01%ct%x01%s%x01%b", ...range, "--"])).out;
     return fields(out).map(rec => {
         const [sha = "", time = "", subject = "", body = ""] = rec.split("\x01");

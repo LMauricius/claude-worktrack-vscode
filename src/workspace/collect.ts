@@ -16,7 +16,7 @@ import type { Layout } from "./locate";
  * is only used through its methods), so it runs in tests outside the editor.
  */
 
-export interface Settings { mainBranch: string; hideCherryPicked: boolean }
+export interface Settings { mainBranch: string; hideCommitsInMain: boolean }
 
 export async function collect(layout: Layout, settings: Settings, store: Store): Promise<{ rows: Row[]; marks: Map<RowId, Mark> }> {
     const { worktrees, homes, folders } = layout;
@@ -47,9 +47,9 @@ export async function collect(layout: Layout, settings: Settings, store: Store):
     // --- Timeline and marks ---
     const trees = new Map(await Promise.all(worktrees.map(async w => [w.path, await readTree(w.path, w.head)] as const)));
     const rows = await buildTimeline({
-        layout, trees, main: mains, hideCherryPicked: settings.hideCherryPicked, sessions,
-        isClosed: store.isClosed, showClosed: store.showClosed, eol,
+        layout, trees, main: mains, hideCommitsInMain: settings.hideCommitsInMain, sessions,
+        isHidden: store.isHidden, showHidden: store.showHidden, eol,
     });
-    const marks = await computeMarks(rows, ts, store.isClosed, h => store.staged(h), trees);
+    const marks = await computeMarks(rows, ts, store.isHidden, h => store.staged(h), trees);
     return { rows, marks };
 }

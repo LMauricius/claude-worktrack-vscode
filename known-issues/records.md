@@ -119,7 +119,7 @@ Many entries depend on whether a prompt is covered by snapshot hooks ([Behavior]
 ## States made only by a merge commit prove nothing
 
 - **Scope:** all prompts.
-- **Symptom:** a step whose result first appears in a conflict resolution stays listed until it is closed.
+- **Symptom:** a step whose result first appears in a conflict resolution stays listed until it is hidden.
 - **Cause:** both history reads in `src/git/git.ts` pass `--no-merges`.
 - **Fix:** read the proof history (`historyStates`) with `--diff-merges=first-parent` instead of `--no-merges`. A merge then contributes the states it produced on the branch, including its resolution. The commit list keeps `--no-merges`.
 
