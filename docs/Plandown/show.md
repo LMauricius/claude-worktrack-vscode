@@ -11,4 +11,4 @@ Show takes you to the session's terminal tab or window.
 ## [Behavior] Showing a worktree
     done: true
 
-Show takes you to the worktree's editor window. A new window opens if none exists.
+Show on a row of linked work takes you to its worktree's editor window. A new window opens if none exists.

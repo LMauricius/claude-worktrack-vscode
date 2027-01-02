@@ -1,7 +1,7 @@
 # [Feature] Pick
     done: true
 
-The one command for taking work: a commit, a step, Current, local changes, gone work, or a group of rows. It stages the change in the index of the current window's worktree.
+The one command for taking work: a commit, a step, Current, local changes, gone work, or a group of rows. It stages each file's change in the index of its repository's home worktree (see [Behavior] Several repositories).
 
 Pick is not `git cherry-pick`. It never commits, it never writes files, and it also takes work that is not a commit.
 
@@ -15,9 +15,18 @@ Follows:
 ## [Behavior] Picking a group
     done: true
 
-- A session, prompt, unit of work or worktree is picked as one change.
+- A session, prompt or unit of work is picked as one change.
 - Gone work and closed rows are left out of a group. Pick gone work row by row.
-- Picking a worktree includes its commits and its local changes. Picking the window's own worktree skips the commits, since they are already there.
+- Commits of a home worktree are never picked, since its branch already has them.
+
+## [Behavior] Picking across repositories
+    done: true
+
+A pick whose changes lie in several repositories stages each of them in its own repository's index, all or nothing.
+
+- The pick is clean only when every repository's part is clean. A conflict in one repository stages nothing anywhere.
+- When another git process uses one of the indexes, nothing is staged, and the message names the worktree.
+- The row name is added to the commit message box of every repository that the pick changed.
 
 ## [Behavior] Changes apply in the order they were made
     done: false
@@ -57,9 +66,10 @@ When the picked change builds on work that is not staged, a dialog lists that wo
 - Once a pick has put a row into the index, that row is marked **Staged**. A picked group marks every row it staged, and **Stage All** also marks the earlier work.
 - Only a pick sets the mark. Work that you stage by hand is not marked **Staged**; once the index holds it, it is marked **Possibly merged** instead.
 - The mark is all that changes. The row stays listed, in its place.
-- The mark tells about the index of the window's worktree. A window on another worktree shows its own marks.
+- The mark tells about the indexes of the home worktrees. A window on other worktrees shows its own marks.
+- A row that spans several repositories is **Staged** while every index it changed still holds its pick.
 - The mark holds only while the row shows the change that was picked. When Claude goes on editing a picked **Current**, the row loses the mark once its change grows, and it shows its outcome again.
-- Every **Staged** mark is removed at the moment the index becomes empty (nothing is staged any more), whether through a commit or through unstaging. Until then the marks stay, even when you unstage a part by hand.
+- The **Staged** marks of an index are removed at the moment that index becomes empty (nothing is staged any more), whether through a commit or through unstaging. Until then the marks stay, even when you unstage a part by hand.
 - A staged row can be picked again. The pick runs as on any other row, so it restores a part that was unstaged by hand.
 
 Follows:

@@ -144,16 +144,16 @@ Many entries depend on whether a prompt is covered by snapshot hooks ([Behavior]
 - **Cause:** paths are decoded as UTF-8 throughout.
 - **Accepted:** rare in practice; a fix would carry paths as bytes through every layer.
 
-## Sessions started outside the repository are not read
+## Sessions started outside the workspace are not read
 
 - **Scope:** all prompts.
-- **Symptom:** work that such a session did inside a worktree shows up under Local changes.
+- **Symptom:** work that a session started outside every worktree and workspace folder did inside a worktree shows up under Local changes.
 - **Cause:** transcripts are found by the session's working directory.
 - **Accepted:** finding them would mean reading every transcript of every project.
 
 ## Claude's edits below a symbolic link or inside a nested repository are not listed
 
 - **Scope:** all prompts.
-- **Symptom:** the steps leave such files out.
-- **Cause:** git refuses to stage such paths.
+- **Symptom:** the steps leave such files out, unless the nested repository is one the view shows.
+- **Cause:** git refuses to stage such paths in the outer worktree.
 - **Accepted:** they belong to another repository, or to no path git can stage.

@@ -5,7 +5,7 @@ import type { BlobId, RepoPath } from "../types";
 /**
  * Virtual documents for diff sides: `worktrack-blob:/<blob id or ->/<repo path>?<worktree>`.
  * Keyed by immutable blob ids, so VS Code's URI cache never shows stale content. Any extension can construct such a
- * uri, so the id must be a hex object id and the worktree one of the repository's.
+ * uri, so the id must be a hex object id and the worktree one of the view's.
  */
 export const SCHEME = "worktrack-blob";
 const OBJECT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
@@ -15,7 +15,7 @@ export function blobUri(worktree: string, blob: BlobId | undefined, path: RepoPa
 }
 
 export class BlobContent implements vscode.TextDocumentContentProvider {
-    /** Worktree paths of the repository, set on every refresh. */
+    /** Worktree paths of every repository of the view, set on every refresh. */
     worktrees = new Set<string>();
     private settle!: () => void;
     /**

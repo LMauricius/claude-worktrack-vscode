@@ -8,7 +8,7 @@
   "engines": { "vscode": "^1.90.0" },
   "categories": ["SCM Providers"],
   "main": "./dist/extension.js",
-  "activationEvents": ["workspaceContains:.git"],
+  "activationEvents": ["workspaceContains:.git", "workspaceContains:*/.git"],
   "contributes": {
     "views": {
       "scm": [{ "id": "worktrack.work", "name": "Claude Worktrack" }]

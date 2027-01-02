@@ -20,11 +20,11 @@ export interface Blobs {
     /** Blob id of replayed text, filtered as `abs`. undefined: not owned. */
     text(abs: string, text: string): Promise<BlobId | undefined>;
     /**
-     * The worktree whose snapshots a session with recorded `cwd` takes (the deepest one holding it), the session's
-     * store, and whether that worktree stages a path (a file of a nested worktree is not in its snapshots).
-     * undefined: no worktree holds the cwd.
+     * The worktrees whose snapshots a session with recorded `cwd` may take, at most one per repository, each with the
+     * session's store and whether that worktree stages a path (a file of a nested worktree is not in its snapshots).
+     * Empty for an id that is no session id.
      */
-    snapshotted(cwd: string | undefined, session: string): { worktree: string; store: string; holds(abs: string): boolean } | undefined;
+    snapshotted(cwd: string | undefined, session: string): { worktree: string; store: string; holds(abs: string): boolean }[];
     /**
      * Changed files of each tree pair (design: Prompt steps from hook snapshots), as absolute paths, with every blob
      * already copied into the repository. null: absent. Cached by tree pair: trees never change.
@@ -58,8 +58,8 @@ const treeDiffs = new Lru<string, { abs: string; from: BlobId | null; to: BlobId
 /** Strict UTF-8 that keeps a BOM, as rebuild reads files: other encodings must fail. */
 const UTF8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
-/** `common`: the repository's common git dir, where the stores live. `eol`: hash mode rules of a worktree for this refresh (see g.EolMode). */
-export function blobStore(worktrees: Worktree[], common: string, eol: (worktree: string) => g.Eol): Blobs {
+/** `eol`: hash mode rules of a worktree for this refresh (see g.EolMode). Stores live in each worktree's repository. */
+export function blobStore(worktrees: Worktree[], eol: (worktree: string) => g.Eol): Blobs {
     return {
         key: worktrees.map(w => w.path).join("\0"),
         owns: abs => owner(worktrees, abs) !== undefined,
@@ -85,13 +85,21 @@ export function blobStore(worktrees: Worktree[], common: string, eol: (worktree:
             return id;
         },
         snapshotted(cwd, session) {
-            // The deepest worktree holding cwd: show-toplevel of the hook's project dir names the same one.
+            // The hook snapshots the repository of its project dir first, then the listed roots (home worktrees), and
+            // skips a repository it has already snapshotted (design: One view of the workspace). So: the deepest
+            // worktree holding cwd (show-toplevel of the project dir names the same one), then the home worktree of
+            // every other repository. A store that the hook never wrote reads as an empty log.
             let best: Worktree | undefined;
             for (const w of worktrees) if (cwd && within(w.path, cwd) && (!best || w.path.length > best.path.length)) best = w;
-            const store = best && storeDir(common, session);
-            if (!best || !store) return undefined;
-            const wt = best.path;
-            return { worktree: wt, store, holds: abs => owner(worktrees, abs)?.wt.path === wt };
+            const out: { worktree: string; store: string; holds(abs: string): boolean }[] = [], seen = new Set<string>();
+            for (const w of [...(best ? [best] : []), ...worktrees.filter(x => x.home)]) {
+                const store = storeDir(w.repo, session);
+                if (!store) return [];
+                if (seen.has(w.repo)) continue;
+                seen.add(w.repo);
+                out.push({ worktree: w.path, store, holds: abs => owner(worktrees, abs)?.wt.path === w.path });
+            }
+            return out;
         },
         async treeChanges(worktree, store, pairs) {
             const k = ([a, b]: [string, string]) => `${worktree}\0${store}\0${a}\0${b}`;

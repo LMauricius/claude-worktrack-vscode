@@ -6,7 +6,7 @@ Each entry states what goes wrong, why, and what is planned. **Accepted** marks 
 
 - **Scope:** every window.
 - **Symptom:** a write in an ignored directory (dependencies, build output) schedules a full refresh. Each directory of a worktree outside the workspace may take a watch handle of the operating system. The common git directory is watched recursively too, so every object that a snapshot hook writes reaches the extension as an event; the `GIT_STATE` filter drops it only after delivery.
-- **Cause:** `watch` in `src/extension.ts` uses the pattern `**` on each worktree and on the common git directory.
+- **Cause:** `watch` in `src/extension.ts` uses the pattern `**` on each worktree of every repository and on each common git directory.
 - **Fix:**
   1. Drop events below ignored directories. The list comes from `git ls-files -o -i --directory --exclude-standard`, once per refresh.
   2. Watch the common git directory with narrow patterns (`HEAD`, `index`, `packed-refs`, `refs/**`, `worktrees/*/HEAD`, `worktrees/*/index`, `worktrack/*/log`) instead of `**`.
@@ -15,7 +15,7 @@ Each entry states what goes wrong, why, and what is planned. **Accepted** marks 
 
 - **Scope:** the first refresh of a window.
 - **Symptom:** a project with hundreds of large transcripts allocates all scan buffers and file handles together.
-- **Cause:** `rebuild` in `src/extension.ts` runs `rebuildSession` for every transcript in one `Promise.all`. Each scan is bounded to 4 MiB, but nothing bounds their number. Each session now also reads its snapshot log.
+- **Cause:** `collect` in `src/workspace/collect.ts` runs `rebuildSession` for every transcript in one `Promise.all`. Each scan is bounded to 4 MiB, but nothing bounds their number. Each session now also reads its snapshot log.
 - **Fix:** run `rebuildSession` through a concurrency limit (for example 8 at a time), like the spawn limit in `src/git/git.ts`.
 
 ## Two caches have no limit

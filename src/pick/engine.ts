@@ -1,20 +1,46 @@
+import * as path from "path";
 import * as g from "../git/git";
 import type { BlobId, FileChange, Outcome, RepoPath, Row } from "../types";
 import { Lru } from "../util/lru";
 import { statKey } from "../util/stat";
+import type { Layout } from "../workspace/locate";
 
 /**
- * The single pick engine. A planner turns any row into leaves and their changes; `simulate` folds the changes onto
- * the window's index entries; a pick writes the result once. Marks call the same `simulate` with the same index,
- * so a mark always predicts its pick (convention: Marks predict the pick).
+ * The single pick engine. A planner turns any row into leaves and their changes; `simulateAll` folds each
+ * repository's changes onto its home worktree's index entries; a pick writes every result at once. Marks call the
+ * same `simulateAll` with the same indexes, so a mark always predicts its pick (convention: Marks predict the pick).
  */
 
-/** The window's worktree and its index, read once per refresh or pick. `eol` is judged against that same index. */
+/** A home worktree and its index, read once per refresh or pick. `eol` is judged against that same index. */
 export interface Target { cwd: string; index: Map<RepoPath, g.Entry>; eol: g.Eol; empty: BlobId; zero: string }
 
 export async function target(cwd: string): Promise<Target> {
     const [index, empty] = await Promise.all([g.readIndex(cwd), g.emptyBlob(cwd)]);
     return { cwd, index, eol: g.eolRules(cwd, index), empty, zero: "0".repeat(empty.length) };
+}
+
+/**
+ * Pick target of every worktree (design: One view of the workspace): all worktrees of a repository map to the Target
+ * of its home worktree, so grouping changes by target groups them by index.
+ */
+export type Targets = Map<string, Target>;
+
+export async function targets(layout: Layout): Promise<Targets> {
+    const byRepo = new Map(await Promise.all([...layout.homes].map(async ([repo, home]) => [repo, await target(home.path)] as const)));
+    return new Map(layout.worktrees.flatMap(w => { const t = byRepo.get(w.repo); return t ? [[w.path, t] as const] : []; }));
+}
+
+/** Changes split by their target, in input order within each. Changes of a worktree without a target are dropped. */
+export function byTarget(ts: Targets, changes: FileChange[]): Map<Target, FileChange[]> {
+    const out = new Map<Target, FileChange[]>();
+    for (const c of changes) {
+        const t = ts.get(c.worktree);
+        if (!t) continue;
+        const list = out.get(t);
+        if (list) list.push(c);
+        else out.set(t, [c]);
+    }
+    return out;
 }
 
 // --- Planner ---
@@ -33,15 +59,15 @@ export function allLeaves(row: Row): string[] {
 }
 
 /**
- * Leaves a pick of `row` applies, in fold order. Groups leave out closed rows; the window's own worktree leaves out
- * its commits, which its branch already has.
+ * Leaves a pick of `row` applies, in fold order (a stable sort: lanes of one step keep their order). Groups leave out
+ * closed rows. Commits are only listed for linked worktrees, whose branches the home worktrees lack.
  */
-export function leaves(row: Row, window: string, isClosed: (id: string) => boolean): Row[] {
+export function leaves(row: Row, isClosed: (id: string) => boolean): Row[] {
     if (isLeaf(row)) return [row];
     const out: Row[] = [];
     const walk = (r: Row) => {
         if (isLeaf(r)) {
-            if (!isClosed(r.id) && !(r.kind === "commit" && r.worktree === window)) out.push(r);
+            if (!isClosed(r.id)) out.push(r);
         } else r.children.forEach(walk);
     };
     walk(row);
@@ -138,7 +164,7 @@ export async function simulate(t: Target, changes: FileChange[], prepare: boolea
             else state.set(p, { blob: m });
         }
     }
-    if (conflicts.size) return { outcome: { kind: "conflicts", files: [...conflicts] }, writes: [], empty: false };
+    if (conflicts.size) return { outcome: { kind: "conflicts", files: [...conflicts].map(p => path.join(t.cwd, p)) }, writes: [], empty: false };
     const empty = [...state].every(([p, s]) => {
         const e = t.index.get(p);
         return s === null ? !e : "blob" in s && s.blob === e?.blob && modes.get(p) === e.mode;
@@ -148,29 +174,46 @@ export async function simulate(t: Target, changes: FileChange[], prepare: boolea
         const entry = t.index.get(p);
         if (s === null) { if (entry) writes.push({ path: p, remove: true }); continue; }
         const blob = await blobOf(p, s);
-        if (blob === null) return { outcome: { kind: "conflicts", files: [p] }, writes: [], empty: false };
+        if (blob === null) return { outcome: { kind: "conflicts", files: [path.join(t.cwd, p)] }, writes: [], empty: false };
         const mode = modes.get(p)!;
         if (blob !== entry?.blob || mode !== entry.mode) writes.push({ path: p, mode, blob });
     }
     return { outcome: { kind: "clean" }, writes, empty };
 }
 
+/** The fold over every target. `parts`: the prepared result of each target; `empty`: no target would change. */
+export interface Plan { outcome: Outcome; empty: boolean; parts: { t: Target; prepared: Prepared }[] }
+
 /**
- * Key of a leaf's change as a pick would stage it: each file's after side, a working file as the blob it is staged as.
- * Why: a Staged mark holds only while its row still shows the change that was picked (a former Current goes on to a
- * later state). Stores working files like a pick; marks call it only for rows that carry a Staged mark.
- * undefined: a working file vanished, so the change can no longer be the picked one.
+ * Split `changes` by target and simulate each (see simulate). Clean only when every target is clean; the conflicts
+ * of all targets are listed together.
  */
-export async function changeKey(t: Target, leaf: Row): Promise<string | undefined> {
+export async function simulateAll(ts: Targets, changes: FileChange[], prepare: boolean): Promise<Plan> {
+    const parts = await Promise.all([...byTarget(ts, changes)].map(async ([t, list]) => ({ t, prepared: await simulate(t, list, prepare) })));
+    const files = parts.flatMap(p => (p.prepared.outcome.kind === "conflicts" ? p.prepared.outcome.files : []));
+    return {
+        outcome: files.length ? { kind: "conflicts", files } : { kind: "clean" },
+        empty: !files.length && parts.every(p => p.prepared.empty),
+        parts,
+    };
+}
+
+/**
+ * Key of the changes of one leaf in one target, as a pick would stage them: each file's after side, a working file
+ * as the blob it is staged as. Why: a Staged mark holds only while its row still shows the change that was picked (a
+ * former Current goes on to a later state). Stores working files like a pick; marks call it only for rows that carry
+ * a Staged mark. undefined: a working file vanished, so the change can no longer be the picked one.
+ */
+export async function changeKey(t: Target, changes: FileChange[]): Promise<string | undefined> {
     try {
-        const sides = await Promise.all(leaf.changes.map(async c => `${c.path}\0${c.disk ? await storeDisk(t, c.path, c.disk) : c.after ?? "-"}`));
+        const sides = await Promise.all(changes.map(async c => `${c.path}\0${c.disk ? await storeDisk(t, c.path, c.disk) : c.after ?? "-"}`));
         return sides.join("\0\0");
     } catch {
         return undefined;
     }
 }
 
-/** Write the prepared entries in one step. The caller has already confirmed any dialog. */
-export function commit(t: Target, prepared: Prepared): Promise<void> {
-    return g.writeIndex(t.cwd, prepared.writes, t.zero);
+/** Write every target's prepared entries, all or none (g.writeIndexes). The caller has already confirmed any dialog. */
+export function commit(plan: Plan): Promise<void> {
+    return g.writeIndexes(plan.parts.map(({ t, prepared }) => ({ cwd: t.cwd, entries: prepared.writes, zero: t.zero })));
 }

@@ -33,7 +33,7 @@ Each worktree, the main checkout included, has one **Local changes** row. It hol
 
 A step is finished once every file it changed is proven to be committed. A finished step disappears on its own.
 
-The proving commit must be newer than the step. For **Unrecorded changes**, it must be newer than the last edit of their prompt, since they may have happened at any moment after it. The commit must lie in the current branch (the branch or detached commit of the window's worktree), or be an unmerged commit that the view lists. Work that the window can reach in neither way stays listed, because the rows after it build on it. A file is proven in either of two ways:
+The proving commit must be newer than the step. For **Unrecorded changes**, it must be newer than the last edit of their prompt, since they may have happened at any moment after it. The commit must lie in the current branch of the file's repository (the branch or detached commit of its home worktree), or be an unmerged commit that the view lists in that repository. Work that the window can reach in neither way stays listed, because the rows after it build on it. A file is proven in either of two ways:
 
 1. The commit holds the file byte for byte as the step left it, and the newest commit of its branch has not reverted the change. The change counts as reverted when it would apply to that commit again cleanly and change it. Later work on the same lines therefore never undoes the proof.
 2. A later step of the same worktree changed the file and is proven for it. The later state was built on the earlier one.
@@ -50,7 +50,7 @@ A file is also proven when the step was marked **Staged** when the commit was ma
 ## [Behavior] Possibly merged work
     done: true
 
-A step or a **Local changes** row is marked **Possibly merged** when it is not finished, yet its whole change is held by the index of the window's worktree, by the newest commit of the current branch, or by the newest commit of its own worktree's branch. This is the fallback for every case that cannot be proven, such as a change that was staged or committed by hand after further edits.
+A step or a **Local changes** row is marked **Possibly merged** when it is not finished, yet its whole change is held by the index of its repository's home worktree, by the newest commit of the current branch, or by the newest commit of its own worktree's branch. This is the fallback for every case that cannot be proven, such as a change that was staged or committed by hand after further edits.
 
 - The step stays listed until you close it.
 - The mark is removed as soon as none of them holds the change any more.

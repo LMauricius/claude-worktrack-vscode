@@ -5,22 +5,22 @@ Each entry states what goes wrong, why, and what is planned. **Accepted** marks 
 ## Possibly merged is tested file by file
 
 - **Scope:** steps and Local changes rows.
-- **Symptom:** a row is marked Possibly merged although no single tree holds its whole change. For example, the index holds one of its files and the window's `HEAD` holds the other. A user who skips the row because of the mark misses part of the work.
-- **Cause:** `isMerged` in `src/view/marks.ts` accepts each file when any of the three trees (the window's index, the window's `HEAD`, the row's own worktree's `HEAD`) holds it. [Behavior] Possibly merged work requires one of them to hold the whole change.
-- **Fix:** test the trees one at a time. The row is Possibly merged when, for one tree, `holds` is true for every file.
+- **Symptom:** a row is marked Possibly merged although no single tree holds its whole change. For example, the index holds one of its files and the home worktree's `HEAD` holds the other. A user who skips the row because of the mark misses part of the work.
+- **Cause:** `isMerged` in `src/pick/marks.ts` accepts each file when any of the three trees (its target's index, the target's `HEAD`, the `HEAD` of the file's own worktree) holds it. [Behavior] Possibly merged work requires one of them to hold the whole change.
+- **Fix:** test the trees one at a time, per target. The row is Possibly merged when, in every target, one tree holds every file of that target.
 
 ## Not tried inside VS Code yet
 
 - **Scope:** the extension as a whole.
 - **Symptom:** unknown. The data layer, the pick engine and the marks were run against real transcripts and repositories outside the editor.
-- **Cause:** the tree, decorations, menus, dialogs, diff documents, watchers, the hook install dialog and the commit message box have not been exercised in VS Code. This includes the refresh ceiling of 2 seconds, and the wait of restored diff tabs for the first refresh.
+- **Cause:** the tree, decorations, menus, dialogs, diff documents, watchers, the hook install dialog and the commit message box have not been exercised in VS Code. Neither have the discovery through the git extension, multi-root workspaces, and the dialogs of a pick across repositories; the layout, the timeline, the marks and a pick across three repositories ran outside the editor. This includes the refresh ceiling of 2 seconds, and the wait of restored diff tabs for the first refresh.
 - **Fix:** run the extension in an Extension Development Host and go through every command. Check in particular whether a restored `worktrack-blob:` tab activates the extension. If it does not, add `onFileSystem:worktrack-blob` to `activationEvents`.
 
 ## Commits can be marked Possibly merged
 
 - **Scope:** commits of other worktrees.
-- **Symptom:** a commit whose change the window's index already holds shows as Possibly merged. [Behavior] Unmerged commits forbids this mark on commits.
-- **Cause:** `computeMarks` in `src/view/marks.ts` gives the mark to any row whose pick would stage nothing (`p.empty`), commits included.
+- **Symptom:** a commit whose change the home worktree's index already holds shows as Possibly merged. [Behavior] Unmerged commits forbids this mark on commits.
+- **Cause:** `computeMarks` in `src/pick/marks.ts` gives the mark to any row whose pick would stage nothing (`p.empty`), commits included.
 - **Fix:**
   1. A commit row whose pick would stage nothing shows Clean instead of Possibly merged.
   2. [Behavior] Commits that the current branch holds then hides such commits once the branch contains them.
@@ -48,7 +48,7 @@ Each entry states what goes wrong, why, and what is planned. **Accepted** marks 
 
 ## Closed rows are stored per workspace
 
-- **Scope:** windows on different worktrees of one repository.
+- **Scope:** windows on different worktrees of one repository, and workspaces that share repositories.
 - **Symptom:** a row closed in one window stays open in a window on another worktree.
 - **Cause:** `Store` keeps the closed rows in the workspace's memento.
 - **Decision needed:** the specification does not say whether closed rows are shared between the windows of a repository. If they should be, the closed rows move to a file in the common git directory, next to the snapshot stores.

@@ -571,18 +571,22 @@ interface SessionLog { worktree: string; store: string; holds(abs: string): bool
 const logs = new Lru<string, { next: number; gen: number; snaps: Snapshot[] }>(1_000);
 let generation = 0;
 
-/** The session's snapshot log, or undefined when it has none (no hooks, or its cwd lies in no worktree). */
-async function sessionLog(t: Transcript, blobs: Blobs): Promise<SessionLog | undefined> {
-    const at = blobs.snapshotted(t.cwd, t.session);
-    if (!at) return undefined;
-    let c = logs.get(at.store);
-    if (!c) logs.set(at.store, (c = { next: 0, gen: ++generation, snaps: [] }));
-    const read = await readSnapshots(at.store, c.next).catch(() => undefined);
-    if (!read) return undefined;
-    if (read.reset) { c.snaps = []; c.gen = ++generation; }
-    for (const x of read.snaps) c.snaps.push(x); // no spread: a first read may exceed the argument limit
-    c.next = read.next;
-    return c.snaps.length ? { ...at, snaps: c.snaps, gen: c.gen, key: `${c.gen}:${c.next}` } : undefined;
+/**
+ * The session's snapshot logs, one per repository that holds one (design: One view of the workspace); empty without
+ * hooks. Each log is read from where the last read stopped.
+ */
+async function sessionLogs(t: Transcript, blobs: Blobs): Promise<SessionLog[]> {
+    const out = await Promise.all(blobs.snapshotted(t.cwd, t.session).map(async (at): Promise<SessionLog | undefined> => {
+        let c = logs.get(at.store);
+        if (!c) logs.set(at.store, (c = { next: 0, gen: ++generation, snaps: [] }));
+        const read = await readSnapshots(at.store, c.next).catch(() => undefined);
+        if (!read) return undefined;
+        if (read.reset) { c.snaps = []; c.gen = ++generation; }
+        for (const x of read.snaps) c.snaps.push(x); // no spread: a first read may exceed the argument limit
+        c.next = read.next;
+        return c.snaps.length ? { ...at, snaps: c.snaps, gen: c.gen, key: `${c.gen}:${c.next}` } : undefined;
+    }));
+    return out.filter((l): l is SessionLog => !!l);
 }
 
 /** A hooked call with its step key, tagged like an edit (see tag). */
@@ -605,7 +609,7 @@ function promptCalls(t: Transcript, subs: Transcript[], cp: Checkpoint, next: Ch
     return out;
 }
 
-/** What a covered prompt takes from its session's log. */
+/** What a covered prompt takes from one of its session's logs. */
 interface Cover { log: SessionLog; an: Log; span: PromptSpan; calls: TaggedCall[] }
 
 /**
@@ -707,6 +711,30 @@ async function snapChains(c: Cover, background: Tagged[], main: Transcript, cp: 
     return { chains: [...files.values()], rows, notes, ends };
 }
 
+/**
+ * Chains of every log that covers a prompt, merged (design: One view of the workspace). Row keys of several logs
+ * coincide only for the same meaning (foreign intervals after one step, or calls of the same steps), so their rows
+ * merge too. `coverOf`: the cover whose chains a file takes, undefined for a file that keeps the replay (no covering
+ * log holds it, or git failed for its log). `trees`: store → first snapshot tree of each cover that succeeded.
+ * undefined when no cover succeeded.
+ */
+interface SnapAll extends SnapParts { coverOf(abs: string): Cover | undefined; trees: Map<string, string> }
+
+async function snapAll(covers: Cover[], background: Tagged[], main: Transcript, cp: Checkpoint, blobs: Blobs): Promise<SnapAll | undefined> {
+    const parts = await Promise.all(covers.map(c => snapChains(c, background, main, cp, blobs)));
+    const ok = covers.filter((_, i) => parts[i]);
+    if (!ok.length) return undefined;
+    const done = parts.filter((p): p is SnapParts => !!p);
+    return {
+        chains: done.flatMap(p => p.chains),
+        rows: new Map(done.flatMap(p => [...p.rows])),
+        notes: new Map(done.flatMap(p => [...p.notes])),
+        ends: new Map(done.flatMap(p => [...p.ends])),
+        coverOf: abs => ok.find(c => c.log.holds(abs)),
+        trees: new Map(ok.map(c => [c.log.store, c.log.snaps[c.span.first]!.tree])),
+    };
+}
+
 // --- Closed prompts ---
 
 /**
@@ -736,10 +764,10 @@ async function withUnlisted(t: Transcript, cp: Checkpoint, next: Checkpoint, cre
 /**
  * A prompt followed by another checkpoint: immutable, since later subagent edits belong to later prompts.
  * Files without a recorded start are derived from `anchorOf` (their state at the next checkpoint). Returns the
- * prompt's boundary too. `cover`: the prompt is covered by snapshots. The files of the snapshotted worktree then take
- * their chains from the snapshots, and `tree` (its first snapshot) is their boundary instead.
+ * prompt's boundary too. `covers`: the logs that cover the prompt. The files of each snapshotted worktree then take
+ * their chains from the snapshots, and `trees` (each log's first snapshot) is their boundary instead.
  */
-async function closedPrompt(t: Transcript, subs: Transcript[], cp: Checkpoint, next: Checkpoint, blobs: Blobs, anchorOf: (abs: string, end: number) => Promise<Anchor | undefined>, cover: Cover | undefined): Promise<{ rec: PromptRec; bounds: Map<string, Boundary>; tree: string | undefined }> {
+async function closedPrompt(t: Transcript, subs: Transcript[], cp: Checkpoint, next: Checkpoint, blobs: Blobs, anchorOf: (abs: string, end: number) => Promise<Anchor | undefined>, covers: Cover[]): Promise<{ rec: PromptRec; bounds: Map<string, Boundary>; trees: Map<string, string> }> {
     const active = activeSubs(subs, cp.time, next.time);
     const inPrompt = (e: Tagged) => e.time >= cp.time && e.time < next.time;
     const results = [
@@ -748,8 +776,8 @@ async function closedPrompt(t: Transcript, subs: Transcript[], cp: Checkpoint, n
     ];
     // Covered: only background commands still leave unrecorded changes, and the recorded payloads of the
     // snapshotted files are left out.
-    const snap = cover && (await snapChains(cover, results.filter(u => u.background), t, cp, blobs));
-    const held = (f: string) => !!snap && cover!.log.holds(f);
+    const snap = await snapAll(covers, results.filter(u => u.background), t, cp, blobs);
+    const held = (f: string) => !!snap?.coverOf(f);
     const unknowns = snap ? results.filter(u => u.background) : results;
     const edits = [
         ...await tag(t, t, rangesIn(t.edits, 0, cp.offset, next.offset), cp.offset),
@@ -763,7 +791,8 @@ async function closedPrompt(t: Transcript, subs: Transcript[], cp: Checkpoint, n
     const ends = new Map<string, Side>();
     await Promise.all([...starts].map(async ([f, s]) => {
         const n = next.files.get(f);
-        if (held(f) && (cover!.span.closing || !snapped.has(f))) return;
+        const c = snap?.coverOf(f);
+        if (c && (c.span.closing || !snapped.has(f))) return;
         if (!n || !blobs.owns(f) || (s.backup === n.backup && !edited.has(f) && !snapped.has(f))) return;
         const want = [s.backup, n.backup].filter((b): b is string => b !== null);
         const ids = await blobs.backups(f, want);
@@ -778,9 +807,9 @@ async function closedPrompt(t: Transcript, subs: Transcript[], cp: Checkpoint, n
     for (const f of orphans.keys()) { const c = r.chains.get(f); if (c) ends.set(f, sideOf(c.states[c.states.length - 1]!)); }
     // Files without recorded edits: their whole change is unrecorded.
     await Promise.all([...ends.keys()].filter(f => !r.chains.has(f) && !held(f)).map(async f => r.chains.set(f, (await startChain(f, starts.get(f)!, [], blobs))?.chain ?? null)));
-    const endOf = (f: string) => (held(f) && cover!.span.closing ? snap!.ends.get(f) : ends.get(f));
+    const endOf = (f: string) => (snap?.coverOf(f)?.span.closing ? snap.ends.get(f) : ends.get(f));
     const rec = await build(r, endOf, false, next, unknowns, snap);
-    return { rec, bounds: boundary(r, starts), tree: snap && cover!.log.snaps[cover!.span.first]!.tree };
+    return { rec, bounds: boundary(r, starts), trees: snap?.trees ?? new Map() };
 }
 
 // --- The last prompt ---
@@ -794,12 +823,12 @@ const live = new Lru<string, Replay>(500);
  * file Claude created; other files are derived once from the disk, when they first appear. Busy: the newest step is
  * Current and ends at the disk. Idle: steps end at their last edits. Returns the prompt's boundary too.
  */
-async function lastPrompt(t: Transcript, subs: Transcript[], cp: Checkpoint, busy: boolean, blobs: Blobs, cover: Cover | undefined): Promise<{ rec: PromptRec; bounds: Map<string, Boundary>; tree: string | undefined }> {
+async function lastPrompt(t: Transcript, subs: Transcript[], cp: Checkpoint, busy: boolean, blobs: Blobs, covers: Cover[]): Promise<{ rec: PromptRec; bounds: Map<string, Boundary>; trees: Map<string, string> }> {
     // Covered (see closedPrompt): the replay leaves the snapshotted files out, so it restarts when coverage changes.
     // No candidate: like the replay, a live prompt has no closing Unrecorded changes to give it.
-    const snap = cover && (await snapChains(cover, [], t, cp, blobs));
-    const held = (f: string) => !!snap && cover!.log.holds(f);
-    const key = `${cp.offset}\0${blobs.key}\0${snap ? "s" : "r"}`;
+    const snap = await snapAll(covers, [], t, cp, blobs);
+    const held = (f: string) => !!snap?.coverOf(f);
+    const key = `${cp.offset}\0${blobs.key}\0${[...snap?.trees.keys() ?? []].join("\0")}`;
     let r = live.get(t.file);
     if (!r || r.key !== key || (r.read.get(t.file) ?? 0) > t.edits.length) live.set(t.file, r = newReplay(key, t, cp));
     r.cp = cp; // later checkpoint lines of the same prompt add files
@@ -830,7 +859,7 @@ async function lastPrompt(t: Transcript, subs: Transcript[], cp: Checkpoint, bus
         for (const c of r.chains.values()) if (c) c.text = undefined;
         for (const f of r.derived.keys()) r.derived.set(f, undefined);
     }
-    return { rec, bounds, tree: snap && cover!.log.snaps[cover!.span.first]!.tree };
+    return { rec, bounds, trees: snap?.trees ?? new Map() };
 }
 
 // --- Sessions ---
@@ -840,31 +869,36 @@ async function lastPrompt(t: Transcript, subs: Transcript[], cp: Checkpoint, bus
  * starts stored as unknown: their texts are not kept) and their first snapshot tree when covered. Per-session results
  * while the transcripts, the snapshot log and the busy state are unchanged.
  */
-const closed = new Lru<string, { rec: PromptRec; extra: Map<string, Tracked | undefined>; tree: string | undefined }>(5_000);
+const closed = new Lru<string, { rec: PromptRec; extra: Map<string, Tracked | undefined>; trees: Map<string, string> }>(5_000);
 const sessions = new Lru<string, { key: string; prompts: PromptRec[]; transcript: Transcript }>(1_000);
 
 export async function rebuildSession(file: string, busy: boolean, blobs: Blobs): Promise<{ prompts: PromptRec[]; transcript: Transcript }> {
     const t = await scanTranscript(file);
     const subs = await Promise.all((await subagentTranscripts(file)).map(scanTranscript));
-    const log = await sessionLog(t, blobs);
-    const key = [busy, t.offset, ...subs.map(s => s.offset), blobs.key, log?.key ?? ""].join(":");
+    const logs = await sessionLogs(t, blobs);
+    const key = [busy, t.offset, ...subs.map(s => s.offset), blobs.key, ...logs.map(l => l.key)].join(":");
     const hit = sessions.get(file);
     if (hit?.key === key) return hit;
 
-    // Snapshots: the calls of a busy session's live prompt may still be running.
+    // Snapshots: the calls of a busy session's live prompt may still be running. Each log is analyzed on its own.
     const cps = [...t.checkpoints].sort(byTime);
-    const callsOf = (k: number) => (log ? promptCalls(t, subs, cps[k]!, cps[k + 1]) : []);
+    const callsOf = (k: number) => (logs.length ? promptCalls(t, subs, cps[k]!, cps[k + 1]) : []);
     const lastCalls = cps.length ? callsOf(cps.length - 1) : [];
-    const an = log && readLog(log.snaps, new Set(busy ? lastCalls.map(c => c.call) : []));
+    const running = new Set(busy ? lastCalls.map(c => c.call) : []);
+    const ans = logs.map(l => readLog(l.snaps, running));
 
     // Newest prompt first: each prompt's boundary is the anchor of the prompt before it. A file that no later prompt
-    // knows is anchored at the first snapshot tree of the newest covered prompt so far (a snapshotted file), else at
-    // the disk. Anchors resolve lazily, so only derived files read anything.
+    // knows is anchored at the first snapshot tree of the newest covered prompt so far in the log that holds it (a
+    // snapshotted file), else at the disk. Anchors resolve lazily, so only derived files read anything.
     const prompts: PromptRec[] = [];
     const anchors = new Map<string, Boundary>();
-    let tree: string | undefined;
+    const trees = new Map<string, string>(); // store → first tree of the newest covered prompt so far
+    const logOf = (f: string, among: Map<string, string>) => logs.find(l => among.has(l.store) && l.holds(f));
     const anchorOf = async (f: string, end: number): Promise<Anchor | undefined> => {
-        if (!anchors.has(f)) return tree && log!.holds(f) ? blobs.treeAnchor(log!.worktree, log!.store, tree, f) : readAnchor(f, f, blobs, end);
+        if (!anchors.has(f)) {
+            const l = logOf(f, trees);
+            return l ? blobs.treeAnchor(l.worktree, l.store, trees.get(l.store)!, f) : readAnchor(f, f, blobs, end);
+        }
         const a = anchors.get(f);
         return !a || "blob" in a ? a : a.backup === null ? { blob: null, text: null } : readAnchor(f, a.backup, blobs, end);
     };
@@ -872,31 +906,35 @@ export async function rebuildSession(file: string, busy: boolean, blobs: Blobs):
     for (let k = cps.length - 1; k >= 0; k--) {
         const cp = cps[k]!, next = cps[k + 1];
         const calls = next ? callsOf(k) : lastCalls, ids = new Set(calls.map(c => c.call));
-        const span = an && calls.length ? promptSpan(an, ids, later, !next && busy) : undefined;
-        const cover = span && { log: log!, an: an!, span, calls };
+        const covers: Cover[] = [];
+        if (calls.length) logs.forEach((log, i) => {
+            const span = promptSpan(ans[i]!, ids, later, !next && busy);
+            if (span) covers.push({ log, an: ans[i]!, span, calls });
+        });
         later = ids;
-        let rec: PromptRec, bounds: Map<string, Boundary>, first: string | undefined;
+        let rec: PromptRec, bounds: Map<string, Boundary>, first: Map<string, string>;
         if (next) {
             // File counts: later checkpoint lines of a prompt add files. A span is fixed once the log has the next
             // prompt's lines, unless the log is replaced.
-            const ck = [file, cp.offset, next.offset, cp.files.size, next.files.size, blobs.key, span ? [log!.gen, span.first, span.last, span.closing].join(":") : ""].join("\0");
+            const spans = covers.map(c => [c.log.store, c.log.gen, c.span.first, c.span.last, c.span.closing].join(":"));
+            const ck = [file, cp.offset, next.offset, cp.files.size, next.files.size, blobs.key, ...spans].join("\0");
             const hit = closed.get(ck);
             if (hit) {
-                ({ rec, tree: first } = hit);
+                ({ rec, trees: first } = hit);
                 bounds = new Map<string, Boundary>([...cp.files, ...hit.extra]);
             } else {
-                ({ rec, bounds, tree: first } = await closedPrompt(t, subs, cp, next, blobs, anchorOf, cover));
+                ({ rec, bounds, trees: first } = await closedPrompt(t, subs, cp, next, blobs, anchorOf, covers));
                 const extra = new Map<string, Tracked | undefined>();
                 for (const [f, b] of bounds) if (b !== cp.files.get(f)) extra.set(f, b && "blob" in b ? undefined : b);
-                closed.set(ck, { rec, extra, tree: first });
+                closed.set(ck, { rec, extra, trees: first });
             }
-        } else ({ rec, bounds, tree: first } = await lastPrompt(t, subs, cp, busy, blobs, cover));
-        // A covered prompt's first snapshot replaces what later prompts knew of the snapshotted files.
-        if (first) {
-            for (const f of anchors.keys()) if (log!.holds(f)) anchors.delete(f);
-            tree = first;
+        } else ({ rec, bounds, trees: first } = await lastPrompt(t, subs, cp, busy, blobs, covers));
+        // A covered prompt's first snapshot replaces what later prompts knew of the files its log snapshots.
+        if (first.size) {
+            for (const f of anchors.keys()) if (logOf(f, first)) anchors.delete(f);
+            for (const [store, tree] of first) trees.set(store, tree);
         }
-        for (const [f, b] of bounds) if (!first || !log!.holds(f)) anchors.set(f, b);
+        for (const [f, b] of bounds) if (!logOf(f, first)) anchors.set(f, b);
         // Prompts without steps stay: a follow-up such as "yes, do it" takes its name from the prompt before it.
         prompts.push(rec);
     }

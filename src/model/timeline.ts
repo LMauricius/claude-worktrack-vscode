@@ -4,22 +4,25 @@ import * as g from "../git/git";
 import type { BlobId, FileChange, RepoPath, Row, RowKind, Worktree } from "../types";
 import { Lru } from "../util/lru";
 import { statKey } from "../util/stat";
+import type { Layout } from "../workspace/locate";
 import { owner } from "./blobs";
 import { nameFor, originOf } from "./naming";
 import type { PromptRec, StepRec } from "./rebuild";
 
 /**
- * Build the row tree: per worktree its unmerged commits, then session → prompt → step, then Local changes.
- * Order comes from stable data (a session's first prompt, a step's first edit), never from pick state.
+ * Build the row tree (design: One view of the workspace): the unmerged commits of linked worktrees, then session →
+ * prompt → step, then the Local changes rows. A step is split into lanes: one row for its changes in all home
+ * worktrees, then one row per linked worktree. Order comes from stable data (a session's first prompt, a step's first
+ * edit), never from pick state.
  */
 
 export interface Inputs {
-    worktrees: Worktree[];
-    /** The window's worktree (one of `worktrees`): only what its branch reaches proves work finished. */
-    window: string;
+    /** Only what a home worktree's branch reaches proves work of its repository finished. */
+    layout: Layout;
     /** HEAD tree of every worktree. */
     trees: Map<string, Map<RepoPath, g.Entry>>;
-    main: string | undefined;
+    /** Main branch of each repository (common dir). */
+    main: Map<string, string | undefined>;
     hideCherryPicked: boolean;
     /** Prompts of every session, each list in time order. */
     sessions: PromptRec[][];
@@ -97,7 +100,7 @@ interface Change {
 async function changesOf(inp: Inputs): Promise<Change[]> {
     const changes: Change[] = [];
     for (const prompts of inp.sessions) for (const prompt of prompts) for (const step of prompt.steps) for (const [abs, [b, a]] of step.files) {
-        const o = owner(inp.worktrees, abs);
+        const o = owner(inp.layout.worktrees, abs);
         if (!o || (b && "disk" in b)) continue; // a before side is always recorded
         const onDisk = !!a && "disk" in a && (await statKey(abs)) !== undefined;
         changes.push({
@@ -117,14 +120,18 @@ async function changesOf(inp: Inputs): Promise<Change[]> {
 interface Prover { states: Map<string, number>; tip: Map<RepoPath, g.Entry> }
 
 /**
- * Provers of the window: its own branch, and the listed commits of each other worktree with that worktree's HEAD as
- * their tip. Why: a top-down pick stages a listed commit before the steps after it, while a commit that the window
- * neither has nor lists would leave the later steps of its files without the content they build on.
+ * Provers of each repository (common dir): its home worktree's branch, and the listed commits of each other worktree
+ * of it, with that worktree's HEAD as their tip. Why: a top-down pick stages a listed commit before the steps after
+ * it, while a commit that the home neither has nor lists would leave the later steps of its files without the content
+ * they build on. Proofs never cross repositories: blob ids of equal content would match by path alone.
  */
-async function provers(inp: Inputs, listed: Listed[], since: number): Promise<Prover[]> {
-    const me = inp.worktrees.find(w => w.path === inp.window)!;
-    const out: Prover[] = [{ states: await g.historyStates(me.path, [me.head], since), tip: inp.trees.get(me.path)! }];
-    inp.worktrees.forEach((w, i) => { if (w !== me && listed[i]!.states.size) out.push({ states: listed[i]!.states, tip: inp.trees.get(w.path)! }); });
+async function provers(inp: Inputs, listed: Listed[], since: number): Promise<Map<string, Prover[]>> {
+    const out = new Map<string, Prover[]>();
+    await Promise.all([...inp.layout.homes].map(async ([repo, home]) =>
+        out.set(repo, [{ states: await g.historyStates(home.path, [home.head], since), tip: inp.trees.get(home.path)! }])));
+    inp.layout.worktrees.forEach((w, i) => {
+        if (!w.home && listed[i]!.states.size) out.get(w.repo)?.push({ states: listed[i]!.states, tip: inp.trees.get(w.path)! });
+    });
     return out;
 }
 
@@ -157,19 +164,19 @@ async function reverted(cwd: string, tip: BlobId | undefined, before: BlobId | u
 async function unfinished(inp: Inputs, changes: Change[], listed: Listed[]): Promise<Change[]> {
     if (!changes.length) return [];
     const bound = Math.floor(Math.min(...changes.map(c => c.since)) / 1000);
-    const proof = await provers(inp, listed, bound);
+    const proofs = await provers(inp, listed, bound);
     // Disk sides: compare by their current blob.
     const disk = new Map<string, Map<string, BlobId>>();
-    for (const w of inp.worktrees) disk.set(w.path, await diskHashes(inp, w, changes.filter(c => c.wt === w && c.disk).map(c => c.rel)));
+    for (const w of inp.layout.worktrees) disk.set(w.path, await diskHashes(inp, w, changes.filter(c => c.wt === w && c.disk).map(c => c.rel)));
     const afterOf = (c: Change) => (c.disk ? disk.get(c.wt.path)!.get(c.rel) : c.after);
     // Commit times are whole seconds: a commit in the step's first second counts as newer.
     // `before` null: no revert test (see the caller). A working-file side is no stored blob to merge: any other tip
     // state counts as a revert, since the disk then holds work that the tip lacks.
     const committed = async (c: Change, before: BlobId | undefined | null, after: BlobId | undefined): Promise<boolean> => {
-        for (const p of proof) {
+        for (const p of proofs.get(c.wt.repo) ?? []) {
             const t = p.states.get(`${c.rel}\0${after ?? "-"}`), tip = p.tip.get(c.rel)?.blob;
             if (t === undefined || t < Math.floor(c.since / 1000)) continue;
-            if (before === null || (c.disk ? tip === after : !(await reverted(inp.window, tip, before, after)))) return true;
+            if (before === null || (c.disk ? tip === after : !(await reverted(c.wt.path, tip, before, after)))) return true;
         }
         return false;
     };
@@ -186,7 +193,7 @@ async function unfinished(inp: Inputs, changes: Change[], listed: Listed[]): Pro
     const gapBase = (c: Change, prevKept: Change | undefined, prev: Change | undefined, next: Change | undefined): BlobId | undefined | null => {
         if (prevKept) return prevKept.disk ? null : prevKept.after;
         const tip = inp.trees.get(c.wt.path)!;
-        const t = proof.find(p => p.tip === tip)?.states.get(`${c.rel}\0${head(c) ?? "-"}`);
+        const t = proofs.get(c.wt.repo)?.find(p => p.tip === tip)?.states.get(`${c.rel}\0${head(c) ?? "-"}`);
         if (t === undefined || !next || t <= Math.floor(next.time / 1000)) return head(c);
         return prev && !prev.disk ? prev.after : null;
     };
@@ -223,7 +230,7 @@ async function unfinished(inp: Inputs, changes: Change[], listed: Listed[]): Pro
         });
     }));
     const out: Change[] = [];
-    for (const w of inp.worktrees) {
+    for (const w of inp.layout.worktrees) {
         const mine = keep.filter(c => c.wt === w);
         // Unstageable paths first: check-ignore aborts on any of them.
         const refused = await unstageable(w, mine.map(c => c.rel));
@@ -236,16 +243,25 @@ async function unfinished(inp: Inputs, changes: Change[], listed: Listed[]): Pro
 
 // --- Rows ---
 
-function row(kind: RowKind, id: string, name: string, worktree: string, extra: Partial<Row> = {}): Row {
+function row(kind: RowKind, id: string, name: string, worktree: string | undefined, extra: Partial<Row> = {}): Row {
     return { id, kind, name, tooltip: name, origin: "claude", worktree, changes: [], children: [], editing: false, order: 0, ...extra };
 }
 
-/** File rows of a leaf (one per change). */
+/** File rows of a leaf (one per change). Ids hold the worktree: paths of several repositories may be equal. */
 function withFiles(leaf: Row): Row {
-    leaf.children = leaf.changes.map(c => row("file", `${leaf.id}|${c.path}`, path.posix.basename(c.path),
-        leaf.worktree, { tooltip: c.path, changes: [c], origin: leaf.origin, editing: leaf.editing }));
+    leaf.children = leaf.changes.map(c => row("file", `${leaf.id}|${c.worktree}|${c.path}`, path.posix.basename(c.path),
+        leaf.worktree, { tooltip: path.join(c.worktree, c.path), changes: [c], origin: leaf.origin, editing: leaf.editing }));
     return leaf;
 }
+
+/**
+ * Lane of a worktree's work: "" for every home worktree (one row across repositories), the path for a linked one.
+ * Why separate lanes: two worktrees of one repository pick into the same index and may change the same paths.
+ */
+const laneOf = (wt: Worktree): string => (wt.home ? "" : wt.path);
+
+/** Name suffix and description of linked work: its worktree, and the branch before the mark. */
+const linked = (wt: Worktree) => ({ suffix: ` · ${path.basename(wt.path)}`, description: `${path.basename(wt.path)} · ${wt.branch ?? "detached"}` });
 
 /**
  * Hide closed leaves (unless shown) and empty groups. A session or prompt with one row is replaced by it, its name in
@@ -254,10 +270,10 @@ function withFiles(leaf: Row): Row {
 function prune(inp: Inputs, rows: Row[]): Row[] {
     const out: Row[] = [];
     for (const r of rows) {
-        if (r.kind === "session" || r.kind === "prompt" || r.kind === "worktree") {
+        if (r.kind === "session" || r.kind === "prompt") {
             r.children = prune(inp, r.children);
             if (!r.children.length) continue;
-            if (r.kind !== "worktree" && r.children.length === 1) {
+            if (r.children.length === 1) {
                 const only = r.children[0]!;
                 if (only.name !== r.name && !only.name.startsWith(`${r.name} › `)) only.name = `${r.name} › ${only.name}`;
                 out.push(only);
@@ -274,13 +290,16 @@ function prune(inp: Inputs, rows: Row[]): Row[] {
 interface Listed { rows: Row[]; states: Map<string, number> }
 
 /**
- * Unmerged commits Claude made in a linked worktree, oldest first. The main worktree's commits and a person's commits
- * are left out: the git graph already shows them, and listing them repeats the prompts they were made from.
+ * Unmerged commits Claude made in a linked worktree, oldest first. Commits of a home worktree or of the main worktree
+ * and a person's commits are left out: the git graph already shows them, and listing them repeats the prompts they
+ * were made from. Their order is their committer time, so that commits of several worktrees interleave by age.
  */
 async function commitRows(inp: Inputs, wt: Worktree): Promise<Listed> {
     const states = new Map<string, number>();
-    if (!inp.main || wt.isMain) return { rows: [], states };
-    const list = (await g.unmergedCommits(wt.path, inp.main, wt.head, inp.hideCherryPicked)).filter(c => c.claude);
+    const main = inp.main.get(wt.repo);
+    if (!main || wt.isMain || wt.home) return { rows: [], states };
+    const list = (await g.unmergedCommits(wt.path, main, wt.head, inp.hideCherryPicked)).filter(c => c.claude);
+    const { description } = linked(wt);
     const rows = await Promise.all(list.map(async (c, i) => {
         let changes = commitFiles.get(c.sha);
         if (!changes) commitFiles.set(c.sha, (changes = await g.commitChanges(wt.path, c.sha)));
@@ -288,9 +307,10 @@ async function commitRows(inp: Inputs, wt: Worktree): Promise<Listed> {
             const k = `${f.path}\0${f.after ?? "-"}`;
             states.set(k, Math.max(states.get(k) ?? 0, c.time));
         }
-        // Keyed by worktree too: two worktrees can share an unmerged commit, and tree ids must be unique.
+        // Keyed by worktree too: two worktrees can share an unmerged commit (cached changes name the first one).
         return withFiles(row("commit", `c:${wt.path}:${c.sha}`, c.subject, wt.path, {
-            tooltip: `${c.sha.slice(0, 10)} ${c.subject}`, origin: "claude", changes, order: -1e15 + i,
+            tooltip: `${c.sha.slice(0, 10)} ${c.subject}`, origin: "claude", description,
+            changes: changes.map(f => ({ ...f, worktree: wt.path })), order: -1e15 + c.time * 1000 + i,
         }));
     }));
     return { rows, states };
@@ -298,22 +318,28 @@ async function commitRows(inp: Inputs, wt: Worktree): Promise<Listed> {
 
 const clip = (text: string): string => (text.length > 1000 ? text.slice(0, 1000) + "…" : text);
 
-/** Step leaf of a worktree: `e:` rows by their first edit's call, `u:` rows (Unrecorded changes) by their prompt. */
-function stepRow(wt: Worktree, step: StepRec, mine: Change[]): Row {
-    const files: FileChange[] = mine.map(c => ({ path: c.rel, before: c.before, after: c.after, mode: "100644", ...(c.disk ? { disk: c.disk } : {}) }));
+/**
+ * Step leaf of one lane: `e:` rows by their first edit's call, `u:` rows (Unrecorded changes) by their prompt.
+ * `wt`: the linked worktree of the lane, undefined for the home lane.
+ */
+function stepRow(wt: Worktree | undefined, step: StepRec, mine: Change[]): Row {
+    const files: FileChange[] = mine.map(c => ({ worktree: c.wt.path, path: c.rel, before: c.before, after: c.after, mode: "100644", ...(c.disk ? { disk: c.disk } : {}) }));
     const unrecorded = step.kind === "unrecorded";
-    const name = unrecorded ? "Unrecorded changes" : nameFor(step.text, undefined, mine.map(c => c.rel));
+    const l = wt && linked(wt);
+    const name = (unrecorded ? "Unrecorded changes" : nameFor(step.text, undefined, mine.map(c => c.rel))) + (l?.suffix ?? "");
     const about = unrecorded ? "Changes that the recorded edits of this prompt do not explain, such as edits by hand or shell commands that record no diff." : clip(step.text);
-    return withFiles(row(step.current ? "current" : "step", `${unrecorded ? "u" : "e"}:${wt.path}:${step.session}:${step.id}`, name, wt.path, {
+    return withFiles(row(step.current ? "current" : "step", `${unrecorded ? "u" : "e"}:${wt ? laneOf(wt) : ""}:${step.session}:${step.id}`, name, wt?.path, {
         tooltip: [about, step.current ? "In progress: the change ends at the file on disk." : "", step.note ?? ""].filter(Boolean).join("\n\n"),
         origin: unrecorded ? "hand" : "claude", changes: files, editing: step.current, order: Date.parse(step.time),
+        ...(l ? { description: l.description } : {}),
     }));
 }
 
-/** Session groups of a worktree, ordered by each session's first prompt; each holds prompt groups of steps. */
-function sessionRows(inp: Inputs, wt: Worktree, changes: Change[]): Row[] {
+/** Session groups, ordered by each session's first prompt; each holds prompt groups of steps, split into lanes. */
+function sessionRows(inp: Inputs, changes: Change[]): Row[] {
     const byStep = new Map<StepRec, Change[]>();
-    for (const c of changes) if (c.wt === wt) push(byStep, c.step, c);
+    for (const c of changes) push(byStep, c.step, c);
+    const rank = new Map(inp.layout.worktrees.map((w, i) => [w, i]));
     const rows: Row[] = [];
     for (const prompts of inp.sessions) {
         let previous: string | undefined, session: Row | undefined;
@@ -323,13 +349,18 @@ function sessionRows(inp: Inputs, wt: Worktree, changes: Change[]): Row[] {
             previous = name;
             if (!mine.length) continue;
             // Ordered by the session's first prompt, which no pick or commit changes.
-            session ??= row("session", `s:${wt.path}:${prompt.session}`, name, wt.path, { tooltip: `Session ${prompt.session}`, order: Date.parse(prompts[0]!.time) });
-            const group = row("prompt", `p:${wt.path}:${prompt.session}:${prompt.prompt}`, name, wt.path, {
+            session ??= row("session", `s:${prompt.session}`, name, undefined, { tooltip: `Session ${prompt.session}`, order: Date.parse(prompts[0]!.time) });
+            const group = row("prompt", `p:${prompt.session}:${prompt.prompt}`, name, undefined, {
                 tooltip: clip(prompt.text), origin: originOf(prompt.text), order: Date.parse(prompt.time),
             });
             for (const step of prompt.steps) {
                 const own = byStep.get(step);
-                if (own) group.children.push(stepRow(wt, step, own));
+                if (!own) continue;
+                // Lanes in a fixed order: the home lane, then linked worktrees in layout order. They are consecutive
+                // and share the step's fold position, so a group pick applies them in this order (stable sort).
+                const lanes = new Map<string, Change[]>();
+                for (const c of [...own].sort((a, b) => (a.wt.home ? -1 : rank.get(a.wt)!) - (b.wt.home ? -1 : rank.get(b.wt)!))) push(lanes, laneOf(c.wt), c);
+                for (const list of lanes.values()) group.children.push(stepRow(list[0]!.wt.home ? undefined : list[0]!.wt, step, list));
             }
             session.children.push(group);
         }
@@ -339,10 +370,10 @@ function sessionRows(inp: Inputs, wt: Worktree, changes: Change[]): Row[] {
 }
 
 /**
- * Local changes: every working file that differs from what Claude's newest listed step left (or from HEAD when no step
- * touched it), in content or mode. Files whose newest step ends at the disk have nothing left over.
+ * Local changes of a worktree: every working file that differs from what Claude's newest listed step left (or from
+ * HEAD when no step touched it), in content or mode. Files whose newest step ends at the disk have nothing left over.
  */
-async function localRow(inp: Inputs, wt: Worktree, changes: Change[]): Promise<Row> {
+async function localChanges(inp: Inputs, wt: Worktree, changes: Change[]): Promise<FileChange[]> {
     const [listed, tree] = await Promise.all([g.changedOnDisk(wt.path), g.readTree(wt.path, wt.head)]);
     const newest = new Map<string, Change>();
     for (const c of sortBy(changes.filter(c => c.wt === wt), c => c.time)) newest.set(c.rel, c);
@@ -368,27 +399,33 @@ async function localRow(inp: Inputs, wt: Worktree, changes: Change[]): Promise<R
         const mode = !st ? beforeMode ?? "100644"
             : listed.get(p) ?? (head && !listed.has(p) ? head.mode : st.mode & 0o111 ? "100755" : "100644");
         if (c && st && disk.get(p) === base && mode === beforeMode) continue;
-        files.push({ path: p, before: base, after: undefined, mode, ...(beforeMode ? { beforeMode } : {}), ...(st ? { disk: abs } : {}) });
+        files.push({ worktree: wt.path, path: p, before: base, after: undefined, mode, ...(beforeMode ? { beforeMode } : {}), ...(st ? { disk: abs } : {}) });
     }
-    return withFiles(row("local", `l:${wt.path}`, "Local changes", wt.path, { origin: "hand", changes: files, order: Infinity, tooltip: "Changes in this worktree that Claude did not make." }));
+    return files;
+}
+
+/** Local changes rows: one for all home worktrees, then one per linked worktree that has any. */
+async function localRows(inp: Inputs, changes: Change[]): Promise<Row[]> {
+    const wts = inp.layout.worktrees;
+    const files = await Promise.all(wts.map(wt => localChanges(inp, wt, changes)));
+    const home = files.filter((_, i) => wts[i]!.home).flat();
+    const rows: Row[] = [];
+    if (home.length) rows.push(withFiles(row("local", "l:", "Local changes", undefined, {
+        origin: "hand", changes: home, order: Infinity, tooltip: "Changes in the workspace's repositories that Claude did not make.",
+    })));
+    wts.forEach((wt, i) => {
+        if (wt.home || !files[i]!.length) return;
+        const l = linked(wt);
+        rows.push(withFiles(row("local", `l:${wt.path}`, `Local changes${l.suffix}`, wt.path, {
+            origin: "hand", changes: files[i]!, order: Infinity, description: l.description, tooltip: "Changes in this worktree that Claude did not make.",
+        })));
+    });
+    return rows;
 }
 
 export async function buildTimeline(inp: Inputs): Promise<Row[]> {
-    const listed = await Promise.all(inp.worktrees.map(wt => commitRows(inp, wt)));
+    const listed = await Promise.all(inp.layout.worktrees.map(wt => commitRows(inp, wt)));
     const changes = await unfinished(inp, await changesOf(inp), listed);
-    const locals = await Promise.all(inp.worktrees.map(wt => localRow(inp, wt, changes)));
-    const roots: Row[] = [];
-    for (const [i, wt] of inp.worktrees.entries()) {
-        const local = locals[i]!;
-        const children = prune(inp, [...listed[i]!.rows, ...sessionRows(inp, wt, changes), ...(local.changes.length ? [local] : [])]);
-        if (wt.isMain) roots.push(...children); // the main worktree comes first in `git worktree list`
-        else if (children.length) {
-            const busy = children.filter(c => c.editing).length;
-            roots.push(row("worktree", `w:${wt.path}`, path.basename(wt.path), wt.path, {
-                tooltip: wt.path, children, editing: children.some(c => c.editing),
-                description: [wt.branch ?? "detached", busy ? `${busy} busy` : ""].filter(Boolean).join(" · "),
-            }));
-        }
-    }
-    return roots;
+    const commits = sortBy(listed.flatMap(l => l.rows), r => r.order);
+    return prune(inp, [...commits, ...sessionRows(inp, changes), ...await localRows(inp, changes)]);
 }

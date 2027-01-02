@@ -1,4 +1,6 @@
 import { spawn } from "child_process";
+import { promises as fs } from "fs";
+import * as path from "path";
 import type { BlobId, FileChange, RepoPath, Worktree } from "../types";
 import { Lru } from "../util/lru";
 import { native } from "../util/paths";
@@ -6,7 +8,7 @@ import { native } from "../util/paths";
 /**
  * Thin wrapper over git plumbing. The only module that spawns git.
  * Rule: nothing here writes the working tree, creates commits, branches, stashes or refs.
- * Writes: loose blobs (`hash-object -w`, `merge-file --object-id`, `unpack-objects` of snapshot blobs) and `writeIndex`.
+ * Writes: loose blobs (`hash-object -w`, `merge-file --object-id`, `unpack-objects` of snapshot blobs) and `writeIndexes`.
  */
 
 // --- Process runner ---
@@ -70,10 +72,13 @@ function fields(b: Buffer): string[] {
 
 // --- Repository layout ---
 
+/** A worktree as `git worktree list` tells it; the layout adds its repository and whether it is a home worktree. */
+export type Checkout = Omit<Worktree, "repo" | "home">;
+
 /** `git worktree list --porcelain -z`, paths in native form. Missing (prunable) and bare entries are left out. */
-export async function listWorktrees(cwd: string): Promise<Worktree[]> {
-    const list: Worktree[] = [];
-    let cur: Partial<Worktree> & { skip?: boolean } = {};
+export async function listWorktrees(cwd: string): Promise<Checkout[]> {
+    const list: Checkout[] = [];
+    let cur: Partial<Checkout> & { skip?: boolean } = {};
     for (const f of fields((await git(cwd, ["worktree", "list", "--porcelain", "-z"])).out)) {
         if (f === "") {
             if (cur.path && cur.head && !cur.skip) list.push({ path: cur.path, head: cur.head, branch: cur.branch, isMain: list.length === 0 && !cur.skip });
@@ -112,14 +117,14 @@ export async function unmergedCommits(cwd: string, main: string, head: string, h
 
 const ZERO = /^0+$/;
 
-/** Parse `--raw -z` records (":m1 m2 a b S\0path\0") into changes. Gitlinks (submodules) are skipped. */
-function parseRaw(f: string[]): FileChange[] {
+/** Parse `--raw -z` records (":m1 m2 a b S\0path\0") into changes of `worktree`. Gitlinks (submodules) are skipped. */
+function parseRaw(f: string[], worktree: string): FileChange[] {
     const changes: FileChange[] = [];
     for (let i = 0; i + 1 < f.length; i += 2) {
         const [m1, m2, a, b] = f[i]!.slice(1).split(" ");
         if (m1 === "160000" || m2 === "160000") continue;
         changes.push({
-            path: f[i + 1]!, before: ZERO.test(a!) ? undefined : a, after: ZERO.test(b!) ? undefined : b,
+            worktree, path: f[i + 1]!, before: ZERO.test(a!) ? undefined : a, after: ZERO.test(b!) ? undefined : b,
             mode: ZERO.test(m2!) ? m1! : m2!, ...(ZERO.test(m1!) ? {} : { beforeMode: m1! }),
         });
     }
@@ -129,7 +134,7 @@ function parseRaw(f: string[]): FileChange[] {
 /** Changes a commit makes against its first parent (or the empty tree for a root commit). */
 export async function commitChanges(cwd: string, sha: string): Promise<FileChange[]> {
     const f = fields((await git(cwd, ["diff-tree", "-r", "-z", "--no-renames", "--no-commit-id", "--root", "--no-abbrev", sha])).out);
-    return parseRaw(f);
+    return parseRaw(f, cwd);
 }
 
 /**
@@ -151,7 +156,7 @@ export async function historyStates(cwd: string, heads: string[], since: number)
     let time = 0;
     for (let i = 0; i < f.length; i++) {
         if (!f[i]!.startsWith(":")) { time = Number(f[i]); continue; }
-        for (const c of parseRaw([f[i]!, f[++i] ?? ""])) {
+        for (const c of parseRaw([f[i]!, f[++i] ?? ""], cwd)) {
             const k = `${c.path}\0${c.after ?? "-"}`;
             states.set(k, Math.max(states.get(k) ?? 0, time));
         }
@@ -402,11 +407,52 @@ export async function treeBlob(cwd: string, store: string, tree: string, path: R
 
 export type IndexWrite = { path: RepoPath; mode: string; blob: BlobId } | { path: RepoPath; remove: true };
 
+/** An `index.lock` of a pick target exists: another git process works on that index. Nothing was written. */
+export class IndexBusy extends GitError {
+    constructor(readonly worktree: string) { super(`index.lock exists in ${worktree}`); }
+}
+
+/** Index file of a worktree (`rev-parse --git-path index`), absolute. A linked worktree's lives in its own git dir. */
+async function indexPath(cwd: string): Promise<string> {
+    return path.resolve(cwd, await text(cwd, ["rev-parse", "--git-path", "index"]));
+}
+
 /**
- * Write all entries in one `update-index --index-info` run. Git takes `index.lock`, applies every line and
- * renames the lock only at the end; any error rolls the lock back, so the index changes completely or not at all.
+ * Write the entries of several indexes, all or none (design: One view of the workspace).
+ * 1. Lock: create every `index.lock` exclusively, in path order. An existing one throws IndexBusy before anything is
+ *    written; the locks taken so far are removed.
+ * 2. Build: under its lock, copy each index and apply its entries to the copy by one `update-index -z --index-info`
+ *    (GIT_INDEX_FILE). A failure here leaves every index untouched.
+ * 3. Swap: rename each copy over its index. This is git's own protocol (it renames `index.lock`), with the lock held
+ *    so that no other git process writes in between.
+ * Only a failure between two renames of phase 3 leaves a partial write (see the design's limits).
  */
-export async function writeIndex(cwd: string, entries: IndexWrite[], zero: string): Promise<void> {
-    const input = entries.map(e => ("remove" in e ? `0 ${zero}\t${e.path}` : `${e.mode} ${e.blob}\t${e.path}`) + "\0").join("");
-    await git(cwd, ["update-index", "-z", "--index-info"], { input });
+export async function writeIndexes(parts: { cwd: string; entries: IndexWrite[]; zero: string }[]): Promise<void> {
+    const todo = (await Promise.all(parts.filter(p => p.entries.length).map(async p => ({ ...p, file: await indexPath(p.cwd) }))))
+        .sort((a, b) => (a.file < b.file ? -1 : a.file > b.file ? 1 : 0));
+    const locks: string[] = [], copies: string[] = [];
+    try {
+        // --- 1. Lock ---
+        for (const p of todo) {
+            try {
+                await (await fs.open(`${p.file}.lock`, "wx")).close();
+            } catch (e: any) {
+                throw e?.code === "EEXIST" ? new IndexBusy(p.cwd) : e;
+            }
+            locks.push(`${p.file}.lock`);
+        }
+        // --- 2. Build ---
+        for (const p of todo) {
+            const copy = `${p.file}.worktrack`;
+            copies.push(copy);
+            // A missing index (no file staged ever) starts empty.
+            await fs.copyFile(p.file, copy).catch((e: any) => { if (e?.code !== "ENOENT") throw e; });
+            const input = p.entries.map(e => ("remove" in e ? `0 ${p.zero}\t${e.path}` : `${e.mode} ${e.blob}\t${e.path}`) + "\0").join("");
+            await git(p.cwd, ["update-index", "-z", "--index-info"], { input, env: { GIT_INDEX_FILE: copy } });
+        }
+        // --- 3. Swap ---
+        for (const [i, p] of todo.entries()) await fs.rename(copies[i]!, p.file);
+    } finally {
+        await Promise.all([...copies, ...locks].map(f => fs.rm(f, { force: true }).catch(() => {})));
+    }
 }

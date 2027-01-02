@@ -1,5 +1,5 @@
 # [Design] One view of the workspace
-    done: false
+    done: true
 
 How the view shows every repository of the workspace as one timeline, so that a step which changed files in several repositories is one row. It replaces the single repository of the window, and the worktree rows, everywhere. It extends [Design] Prompt steps from hook snapshots; everything not named here stays as that design describes.
 
@@ -39,8 +39,8 @@ Implements:
 | Staged marks | Kept per home worktree, as today. A pick stores, for each target it wrote, the key of the leaf's part in that target. A leaf is Staged when every target it touches still holds its key. An index that matches its `HEAD` clears the marks of its own target only. |
 | Index write | All or nothing across repositories, in three phases. 1. Lock: create each target's `index.lock` exclusively, in path order. When one exists, remove the locks taken so far and refuse; nothing is written. 2. Build: copy each index, under its lock, and run `update-index --index-info` on the copy (`GIT_INDEX_FILE`). 3. Swap: rename each copy over its index, then remove its lock. A pick of one repository takes the same path, so there is one writer. |
 | Sessions | A session counts when its recorded `cwd` lies in a worktree of the view or in a workspace folder. Transcript folders are nominated by the prefixes of both. |
-| Snapshot hook | The hook snapshots every repository of the project: the one holding `CLAUDE_PROJECT_DIR`, and every listed root that holds the project directory or lies inside it. Each repository keeps its own store and log, as today. |
-| Repository lists | Each window writes the roots it discovered to `repos/<window>.list` in the extension's global storage, next to the hook script, one root per line. The file is replaced by a rename and deleted when the window closes. The hook reads every list file. A root that no longer exists fails its snapshot silently. |
+| Snapshot hook | The hook snapshots every repository of the project: the one holding `CLAUDE_PROJECT_DIR` first, then every listed root that holds the project directory (with its links resolved) or lies inside it. A repository that the hook has already tried is skipped, so each store holds the trees of one worktree. Each repository keeps its own store and log, as today. The extension reads, per session, the store of the worktree that holds the session's `cwd`, and the store of every other repository's home worktree. |
+| Repository lists | Each window writes its home worktrees to `repos/<window>.list` in the extension's global storage, next to the hook script, one root per line. The file is replaced by a rename when the layout changes and at least once a day, and it is deleted when the window closes. Lists not rewritten for 7 days belong to windows that crashed and are deleted. The hook reads every list file. A root that no longer exists fails its snapshot silently. |
 | Coverage | Decided per log. A file of a covered repository gets its runs from that repository's intervals; the other files of the prompt keep the replay. |
 | Retention | Each repository's stores are pruned as today. |
 | Refresh | The refresh is split into `locate`, `collect` and `render` (known issue: The refresh does everything in one body). Watchers and the pruning of stores depend only on what `locate` returns. |
@@ -153,10 +153,10 @@ export async function locate(roots: string[], folders: string[]): Promise<Layout
 
 ```ts
 /** Everything the view shows, from a layout and the settings. The former body of `rebuild`, without the view. */
-export async function collect(layout: Layout, settings: Settings, store: StoreView): Promise<{ rows: Row[]; marks: Map<RowId, Mark>; targets: Targets }> {}
+export async function collect(layout: Layout, settings: Settings, store: Store): Promise<{ rows: Row[]; marks: Map<RowId, Mark> }> {}
 ```
 
-`Mark` moves from `view/marks.ts` to `types.ts`, so that `collect` needs no vscode types.
+`Mark` moves from `view/marks.ts` to `types.ts`, and `computeMarks` to `pick/marks.ts`, so that `collect` needs no vscode types. `view/marks.ts` keeps the decorations.
 
 ### `src/pick/engine.ts`
 
@@ -175,8 +175,11 @@ export async function simulateAll(ts: Targets, changes: FileChange[], prepare: b
 /** Write every part, all or none (g.writeIndexes). */
 export function commit(plan: Plan): Promise<void> {}
 
+/** Changes split by target, in input order within each. */
+export function byTarget(ts: Targets, changes: FileChange[]): Map<Target, FileChange[]> {}
+
 /** Leaves of a pick; commits of a home worktree are skipped, since its branch has them. */
-export function leaves(row: Row, isHome: (worktree: string) => boolean, isClosed: (id: string) => boolean): Row[] {}
+export function leaves(row: Row, isClosed: (id: string) => boolean): Row[] {}
 ```
 
 `simulate` and `changeKey` stay per target. `changeKey` is called with the leaf's changes of one target.
@@ -194,7 +197,7 @@ export async function indexPath(cwd: string): Promise<string> {}
 export async function writeIndexes(parts: { cwd: string; entries: IndexWrite[]; zero: string }[]): Promise<void> {}
 
 /** An index.lock of one of the targets exists: another git process works on it. */
-export class IndexBusy extends GitError { constructor(readonly worktree: string) {} }
+export class IndexBusy extends GitError { readonly worktree: string }
 ```
 
 ### `src/model/blobs.ts`
@@ -202,8 +205,8 @@ export class IndexBusy extends GitError { constructor(readonly worktree: string)
 `blobStore(worktrees, eol)` loses `common`: each worktree names its repository. `snapshotted` returns every store of the session:
 
 ```ts
-/** The stores of a session: one per repository of the view that holds a log for it, with the paths it snapshots. */
-snapshotted(session: string): { worktree: string; store: string; holds(abs: string): boolean }[];
+/** The stores a session may have: at most one per repository (see Snapshot hook), with the paths each snapshots. */
+snapshotted(cwd: string | undefined, session: string): { worktree: string; store: string; holds(abs: string): boolean }[];
 ```
 
 ### `src/model/rebuild.ts`
@@ -221,9 +224,10 @@ File rows take their URI from `change.worktree`. `showable` is set on rows with 
 ### `hooks/snapshot.sh`
 
 ```sh
-# 2. Roots: the top of CLAUDE_PROJECT_DIR when it is in a repository; then every line of $(dirname "$0")/repos/*.list
-#    that lies inside the project dir or holds it. Duplicates are skipped by their top-level path.
+# 2. Roots: CLAUDE_PROJECT_DIR (links resolved) first; then every line of $(dirname "$0")/repos/*.list that lies
+#    inside the project dir or holds it. A repository already tried is skipped by its common dir.
 # 3-5. For each root, in order: lock its store, snapshot, log, unlock. A root that fails is skipped; the others go on.
+#    No subshell per root: the lock's pid must be the hook's own.
 ```
 
 ### `src/hooks/repos.ts` (new)
@@ -232,16 +236,20 @@ File rows take their URI from `change.worktree`. `showable` is set on rows with 
 /** Write this window's roots to `<storage>/repos/<window>.list` (temporary file, then rename). */
 export async function publishRoots(storage: string, window: string, roots: string[]): Promise<void> {}
 
-/** Delete this window's list. Called when the window closes. */
-export async function withdrawRoots(storage: string, window: string): Promise<void> {}
+/** Delete this window's list. Called when the window closes, so it is synchronous. */
+export function withdrawRoots(storage: string, window: string): void {}
+
+/** Delete the lists that no window rewrote for 7 days. */
+export async function pruneLists(storage: string): Promise<number> {}
 ```
 
 ## Limits
 
 - The swap phase renames one index after the other. A failure between two renames (a crash, or a Windows process that holds an index open) leaves a partial pick. A crash between the lock and the swap leaves `index.lock` files, which make git refuse until they are removed.
 - A hook call takes one snapshot per repository. With many repositories, a call may reach the hook's timeout of 10 seconds; the repositories after that point then have no line for it, and their prompt keeps the replay.
-- A repository list of a window that crashed stays until the next window with the same id replaces it. Its roots still have to hold or lie inside the project directory.
+- A repository list of a window that crashed stays for up to 7 days. Its roots still have to hold or lie inside the project directory.
 - Paths in the lists are compared as strings, so a root written with another case or separator (Windows) is not found.
+- The activation events cover repositories one folder level below a workspace folder. A workspace whose repositories lie deeper shows the view once it is opened.
 - Sessions started before the hook reads a list snapshot only the repository of their project directory until the list exists.
 
 ## Edits (one thematic diff each)

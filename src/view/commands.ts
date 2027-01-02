@@ -1,11 +1,12 @@
 import * as path from "path";
 import * as vscode from "vscode";
-import { GitError } from "../git/git";
+import { IndexBusy } from "../git/git";
 import { hookState, installHooks, removeHooks } from "../hooks/install";
-import { allLeaves, changeKey, commit, leaves, simulate, target } from "../pick/engine";
+import { allLeaves, byTarget, changeKey, commit, leaves, simulateAll, targets } from "../pick/engine";
 import type { Store } from "../state/store";
 import type { Row } from "../types";
 import { samePath } from "../util/paths";
+import type { Layout } from "../workspace/locate";
 import { blobUri } from "./content";
 
 /**
@@ -15,8 +16,8 @@ import { blobUri } from "./content";
 
 export interface App {
     store: Store;
-    /** The window's worktree, once known. */
-    window(): string | undefined;
+    /** The repositories and worktrees of the view, once known. */
+    layout(): Layout | undefined;
     refresh(): void;
     log(message: string): void;
     /** Path of the snapshot script in global storage, once it is in place. */
@@ -40,18 +41,18 @@ function addToMessage(worktree: string, name: string): void {
 // --- Commands ---
 
 async function pick(app: App, row: Row): Promise<void> {
-    const window = app.window();
-    if (!window) return;
-    const ls = leaves(row, window, app.store.isClosed);
+    const layout = app.layout();
+    if (!layout) return;
+    const ls = leaves(row, app.store.isClosed);
     if (!ls.length) {
-        void vscode.window.showInformationMessage(`Nothing to pick in "${row.name}": every row in it is closed or already in this branch.`);
+        void vscode.window.showInformationMessage(`Nothing to pick in "${row.name}": every row in it is closed.`);
         return;
     }
     try {
-        const t = await target(window);
-        const prepared = await simulate(t, ls.flatMap(l => l.changes), true);
-        if (prepared.outcome.kind === "conflicts") {
-            const files = prepared.outcome.files;
+        const ts = await targets(layout);
+        const plan = await simulateAll(ts, ls.flatMap(l => l.changes), true);
+        if (plan.outcome.kind === "conflicts") {
+            const files = plan.outcome.files.map(f => vscode.workspace.asRelativePath(f));
             void vscode.window.showWarningMessage(`"${row.name}" conflicts with the staged content in ${files.length} file(s). Nothing was staged.`, {
                 modal: true,
                 detail: `${files.join("\n")}\n\nThe change may build on earlier work that is not staged yet. Pick the earlier rows first, or pick the group that holds them.`,
@@ -60,26 +61,31 @@ async function pick(app: App, row: Row): Promise<void> {
         }
         // Working files are stored once per version, so a key names the blob the write stages. A file that changed
         // since the fold gives another key; its mark is then ignored, which only shows the row's outcome instead.
-        const keys = new Map<string, string>();
-        for (const l of ls) { const k = await changeKey(t, l); if (k !== undefined) keys.set(l.id, k); }
-        if (prepared.writes.length) await commit(t, prepared);
+        // Keys are kept per index: a row of several repositories is Staged while every index holds its part.
+        const keys = new Map<string, Map<string, string>>();
+        for (const l of ls) for (const [t, list] of byTarget(ts, l.changes)) {
+            const k = await changeKey(t, list);
+            if (k === undefined) continue;
+            if (!keys.has(t.cwd)) keys.set(t.cwd, new Map());
+            keys.get(t.cwd)!.set(l.id, k);
+        }
+        if (plan.parts.some(p => p.prepared.writes.length)) await commit(plan);
         else void vscode.window.showInformationMessage(`The index already holds "${row.name}".`);
-        await app.store.markStaged(window, keys);
-        addToMessage(window, row.name);
+        for (const [cwd, k] of keys) await app.store.markStaged(cwd, k);
+        for (const p of plan.parts) addToMessage(p.t.cwd, row.name);
     } catch (e) {
         app.log(`pick ${row.id}: ${e instanceof Error ? e.message : String(e)}`);
-        const busy = e instanceof GitError && e.message.includes("index.lock");
-        void vscode.window.showErrorMessage(busy
-            ? "Another git process is using the index of this worktree. Nothing was staged; try again when it has finished."
-            : `"${row.name}" could not be staged, and the index was left unchanged. Details are in the Claude Worktrack output.`);
+        void vscode.window.showErrorMessage(e instanceof IndexBusy
+            ? `Another git process is using the index of ${path.basename(e.worktree)}. Nothing was staged; try again when it has finished.`
+            : `"${row.name}" could not be staged, and every index was left unchanged. Details are in the Claude Worktrack output.`);
     }
     app.refresh();
 }
 
 async function openDiff(row: Row, preview: boolean): Promise<void> {
     const c = row.changes[0]!;
-    const left = blobUri(row.worktree, c.before, c.path);
-    const right = c.disk ? vscode.Uri.file(c.disk) : blobUri(row.worktree, c.after, c.path);
+    const left = blobUri(c.worktree, c.before, c.path);
+    const right = c.disk ? vscode.Uri.file(c.disk) : blobUri(c.worktree, c.after, c.path);
     await vscode.commands.executeCommand("vscode.diff", left, right, `${path.posix.basename(c.path)} (Claude Worktrack)`, { preview });
 }
 
@@ -101,9 +107,9 @@ async function hooks(app: App, install: boolean, ask = true): Promise<void> {
         if (state === "installed") { void vscode.window.showInformationMessage("The snapshot hooks are already installed."); return; }
         const choice = !ask || await vscode.window.showInformationMessage("Install snapshot hooks in Claude Code?", {
             modal: true,
-            detail: "Claude Code will take a snapshot of the session's worktree before and after every shell command, file edit and MCP call, "
+            detail: "Claude Code will take a snapshot of the session's repositories before and after every shell command, file edit and MCP call, "
                 + "so that each step shows exactly what it changed. The hooks never block or change a call.\n\n"
-                + "The snapshots hold tracked and untracked files (not ignored ones). They are kept in the repository's git directory, "
+                + "The snapshots hold tracked and untracked files (not ignored ones). They are kept in each repository's git directory, "
                 + "in the folder \"worktrack\", and deleted once their session is gone. They create no commits, branches or refs.\n\n"
                 + "The hooks are added to Claude Code's user settings; every other setting stays. Running sessions use them after a restart, "
                 + "or after a review in Claude Code's /hooks menu.",
@@ -154,11 +160,11 @@ export function registerCommands(ctx: vscode.ExtensionContext, app: App): void {
         // Editing rows cannot be closed; a group closes the rows it holds now, later work is listed as usual.
         "worktrack.close": async (row: Row) => { await app.store.close(allLeaves(row)); app.refresh(); },
         "worktrack.reopen": async (row: Row) => { await app.store.reopen(allLeaves(row)); app.refresh(); },
-        "worktrack.show": (row: Row) => vscode.commands.executeCommand("vscode.openFolder", vscode.Uri.file(row.worktree), { forceNewWindow: true }),
+        "worktrack.show": (row: Row) => row.worktree && vscode.commands.executeCommand("vscode.openFolder", vscode.Uri.file(row.worktree), { forceNewWindow: true }),
         "worktrack.showClosed": () => showClosed(true),
         "worktrack.hideClosed": () => showClosed(false),
         "worktrack.openDiff": (row: Row, preview?: boolean) => openDiff(row, preview === true),
-        "worktrack.openFile": (row: Row) => vscode.window.showTextDocument(vscode.Uri.file(path.join(row.worktree, row.changes[0]!.path)))
+        "worktrack.openFile": (row: Row) => vscode.window.showTextDocument(vscode.Uri.file(path.join(row.changes[0]!.worktree, row.changes[0]!.path)))
             .then(undefined, () => vscode.window.showInformationMessage("The file does not exist on disk.")),
         "worktrack.refresh": () => app.refresh(),
         "worktrack.installHooks": () => hooks(app, true),

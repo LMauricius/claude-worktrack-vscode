@@ -1,7 +1,7 @@
 import * as path from "path";
 import * as vscode from "vscode";
-import type { Row, RowId } from "../types";
-import { rowUri, type Mark } from "./marks";
+import type { Mark, Row, RowId } from "../types";
+import { rowUri } from "./marks";
 
 /**
  * TreeDataProvider for `worktrack.work`. It only maps prepared rows to tree items.
@@ -10,7 +10,7 @@ import { rowUri, type Mark } from "./marks";
  */
 
 const ICONS: Record<string, string> = {
-    worktree: "repo", commit: "git-commit", session: "comment-discussion", current: "loading~spin", local: "person",
+    commit: "git-commit", session: "comment-discussion", current: "loading~spin", local: "person",
     prompt: "comment", slash: "symbol-keyword", shell: "terminal", claude: "hubot", hand: "person",
 };
 
@@ -19,13 +19,11 @@ export class WorkTree implements vscode.TreeDataProvider<Row> {
     readonly onDidChangeTreeData = this.changed.event;
     private roots: Row[] = [];
     private marks = new Map<RowId, Mark>();
-    private window = "";
 
     /** Replace the model and fire one refresh. */
-    update(roots: Row[], marks: Map<RowId, Mark>, window: string): void {
+    update(roots: Row[], marks: Map<RowId, Mark>): void {
         this.roots = roots;
         this.marks = marks;
-        this.window = window;
         this.changed.fire(undefined);
     }
 
@@ -34,13 +32,15 @@ export class WorkTree implements vscode.TreeDataProvider<Row> {
     }
 
     getTreeItem(row: Row): vscode.TreeItem {
-        const item = new vscode.TreeItem(row.name, row.kind === "file" ? vscode.TreeItemCollapsibleState.None
-            : row.kind === "worktree" ? vscode.TreeItemCollapsibleState.Expanded : vscode.TreeItemCollapsibleState.Collapsed);
+        const item = new vscode.TreeItem(row.name, row.kind === "file" ? vscode.TreeItemCollapsibleState.None : vscode.TreeItemCollapsibleState.Collapsed);
         item.id = row.id;
         item.tooltip = row.tooltip;
         if (row.kind === "file") {
-            const dir = path.posix.dirname(row.changes[0]!.path);
-            item.resourceUri = vscode.Uri.file(path.join(row.worktree, row.changes[0]!.path));
+            const c = row.changes[0]!, abs = path.join(c.worktree, c.path);
+            // Home work: the folder relative to its workspace folder, so that files of several repositories stay
+            // apart. Linked work: relative to its worktree, which the row above names.
+            const dir = path.dirname(row.worktree ? c.path : vscode.workspace.asRelativePath(abs));
+            item.resourceUri = vscode.Uri.file(abs);
             item.description = dir === "." ? "" : dir;
             item.contextValue = "file";
             item.command = { command: "worktrack.openDiff", title: "Open Diff", arguments: [row, true] };
@@ -55,9 +55,9 @@ export class WorkTree implements vscode.TreeDataProvider<Row> {
         if (mark?.closed) words.push("closed");
         else {
             words.push("pickable");
-            if (!row.editing && row.kind !== "local" && row.kind !== "worktree") words.push("closable");
+            if (!row.editing && row.kind !== "local") words.push("closable");
         }
-        if (row.kind === "worktree" && row.worktree !== this.window) words.push("showable");
+        if (row.worktree) words.push("showable"); // linked work: Show opens its worktree
         item.contextValue = words.join(" ");
         return item;
     }

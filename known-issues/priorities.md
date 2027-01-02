@@ -5,7 +5,6 @@ The topic files describe each issue in full. This list orders them by what they 
 1. **Misleading:** a mark or a pick can make a user miss work, or the behavior is unverified.
 2. **Wrong view:** rows, marks or icons are wrong or missing, while the index stays safe.
 3. **Speed and memory.**
-4. **Code structure.**
 
 Within a priority, the entries are in the planned order of work. The accepted limits come last, since no fix is planned for them.
 
@@ -32,8 +31,10 @@ Within a priority, the entries are in the planned order of work. The accepted li
 13. [Git 2.43 or newer is required](pick.md#git-243-or-newer-is-required)
 14. [Files with a newline in their name](records.md#files-with-a-newline-in-their-name)
 15. [Step names are Claude's first sentence](view.md#step-names-are-claudes-first-sentence)
-16. [Gaps between sessions are not listed](records.md#gaps-between-sessions-are-not-listed) (no fix planned yet)
-17. [Prompts without a checkpoint are absorbed](records.md#prompts-without-a-checkpoint-are-absorbed) (no fix planned yet)
+16. [Hook lists compare paths as strings](workspace.md#hook-lists-compare-paths-as-strings)
+17. [The main branch setting applies to every repository](workspace.md#the-main-branch-setting-applies-to-every-repository)
+18. [Gaps between sessions are not listed](records.md#gaps-between-sessions-are-not-listed) (no fix planned yet)
+19. [Prompts without a checkpoint are absorbed](records.md#prompts-without-a-checkpoint-are-absorbed) (no fix planned yet)
 
 ## Priority 3: speed and memory
 
@@ -42,11 +43,8 @@ Within a priority, the entries are in the planned order of work. The accepted li
 3. [Two caches have no limit](resources.md#two-caches-have-no-limit)
 4. [Closed rows are never forgotten](resources.md#closed-rows-are-never-forgotten)
 5. [A closed prompt reads overlapping subagents in full](resources.md#a-closed-prompt-reads-overlapping-subagents-in-full)
-6. [Refresh frequency while Claude works](view.md#refresh-frequency-while-claude-works) (measure first)
-
-## Priority 4: code structure
-
-1. [The refresh does everything in one body](structure.md#the-refresh-does-everything-in-one-body)
+6. [Every refresh reads a log per repository and session](workspace.md#every-refresh-reads-a-log-per-repository-and-session)
+7. [Refresh frequency while Claude works](view.md#refresh-frequency-while-claude-works) (measure first)
 
 ## Decisions needed
 
@@ -76,6 +74,9 @@ Within a priority, the entries are in the planned order of work. The accepted li
   - [Non-UTF-8 file names](records.md#non-utf-8-file-names)
   - [Sessions started outside the repository are not read](records.md#sessions-started-outside-the-repository-are-not-read)
   - [Claude's edits below a symbolic link or inside a nested repository are not listed](records.md#claudes-edits-below-a-symbolic-link-or-inside-a-nested-repository-are-not-listed)
+- Workspace:
+  - [A pick across repositories can be partial after a crash](workspace.md#a-pick-across-repositories-can-be-partial-after-a-crash)
+  - [A hook call takes one snapshot per repository](workspace.md#a-hook-call-takes-one-snapshot-per-repository)
 - View and resources:
   - [Old, unproven steps stay listed](view.md#old-unproven-steps-stay-listed)
   - [A cold start hashes every replayed state](resources.md#a-cold-start-hashes-every-replayed-state)

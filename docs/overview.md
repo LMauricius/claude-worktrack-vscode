@@ -12,14 +12,15 @@ It rests on three promises:
 
 ## Overview
 
-Claude Worktrack is a view inside your editor. For every worktree of a repository, it shows one timeline of the work that has not reached the main branch.
+Claude Worktrack is a view inside your editor. It shows one timeline of the work that has not reached the main branch, across every repository of your workspace and every worktree of those repositories.
 
 ```mermaid
 flowchart TD
-    W[Worktree] --> C[Unmerged commits]
+    W[Workspace] --> C[Unmerged commits]
     W --> T[Claude's work]
     W --> L[Local changes]
     T --> S[Session] --> P[Prompt] --> U[Unit of work] --> St[Step] --> F[Changed files]
+    F --> R[Files of several repositories]
 ```
 
 | Row           | What it holds                                                |
@@ -27,15 +28,18 @@ flowchart TD
 | Commit        | A commit by Claude in a linked worktree, not yet in main.    |
 | Step          | One change Claude made, named after what it was meant to do. |
 | Current       | The step Claude is working on right now.                     |
-| Local changes | Everything in the worktree that Claude did not do.           |
+| Local changes | Everything in a worktree that Claude did not do.             |
 
-The mark of a row tells you what happens when you pick it: it applies cleanly, it needs earlier work, or it conflicts. The mark also tells whether the work is still being edited, is already staged, is possibly merged, or is no longer on disk. **Pick** then stages that row, or a whole group of rows, in your current worktree.
+The mark of a row tells you what happens when you pick it: it applies cleanly, it needs earlier work, or it conflicts. The mark also tells whether the work is still being edited, is already staged, is possibly merged, or is no longer on disk. **Pick** then stages that row, or a whole group of rows, in the index of each file's repository.
 
 ## Terms
 
 | Term          | Meaning                                                                                              |
 |---------------|------------------------------------------------------------------------------------------------------|
-| Worktree      | A git worktree of the repository. The main checkout is one of them.                                  |
+| Repository    | A git repository of the workspace: a workspace folder, a repository inside one, or one that holds one. |
+| Worktree      | A git worktree of a repository. The main checkout is one of them.                                    |
+| Home worktree | The worktree of a repository that the workspace shows. Picks of that repository go into its index.   |
+| Linked work   | Work in a worktree that is not a home worktree, such as one that Claude created.                     |
 | Main branch   | The branch that commits are measured against.                                                        |
 | Session       | One Claude Code conversation. The work of its subagents belongs to it.                               |
 | Prompt        | One request in a session: a typed prompt, a slash command, a shell command, or one Claude started.   |
@@ -44,12 +48,12 @@ The mark of a row tells you what happens when you pick it: it applies cleanly, i
 | Current       | The step that is in progress.                                                                        |
 | Local changes | The changes in a worktree that Claude did not make.                                                  |
 | Gone work     | Work that left the disk without being committed.                                                     |
-| Current branch | The branch of the window's worktree. Picks go into its index.                                       |
+| Current branch | The branch of a home worktree. Picks of its repository go into its index.                          |
 | Finished work | Work that is proven to be committed. It leaves the list.                                             |
 | Staged        | The mark (yellow) of work that a pick has put into the index. It stays listed.                       |
 | Possibly merged | The mark (purple) of work that a commit seems to contain, without proof. It stays listed. |
 | Row           | One line of the view.                                                                                |
-| Group         | A row that holds other rows: a worktree, a session, a prompt or a unit of work.                      |
+| Group         | A row that holds other rows: a session, a prompt or a unit of work.                                  |
 | Command       | Something you run on a row from its context menu, such as **Pick**, **Close**, **Reopen** or **Show**. **Pick** is also a button shown on hover. |
 | Pick          | The command that stages a row's change. "A pick" is one run of it.                                   |
 | Mark          | The color and text of a row that predict its pick, or tell that the work was already taken.          |

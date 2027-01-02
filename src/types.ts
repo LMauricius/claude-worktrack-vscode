@@ -16,6 +16,10 @@ export interface Worktree {
     branch: string | undefined; // undefined: detached HEAD
     head: string;
     isMain: boolean;
+    /** Common git dir: the repository this worktree belongs to. */
+    repo: string;
+    /** The workspace shows it: picks of its repository go into its index (design: One view of the workspace). */
+    home: boolean;
 }
 
 /** Who or what started a piece of work (convention: Icons show the origin). */
@@ -27,6 +31,8 @@ export type Origin = "prompt" | "slash" | "shell" | "claude" | "hand";
  * so listing large untracked files never writes objects.
  */
 export interface FileChange {
+    /** Worktree (absolute path) that holds `path`. Its repository's objects hold the blob ids. */
+    worktree: string;
     path: RepoPath;
     before: BlobId | undefined;
     after: BlobId | undefined;
@@ -41,12 +47,15 @@ export interface FileChange {
     beforeMode?: string;
 }
 
-/** Outcome of a pick, computed by the pick engine (convention: Marks predict the pick). */
+/** Outcome of a pick, computed by the pick engine (convention: Marks predict the pick). Conflict paths are absolute. */
 export type Outcome =
     | { kind: "clean" }
-    | { kind: "conflicts"; files: RepoPath[] };
+    | { kind: "conflicts"; files: string[] };
 
-export type RowKind = "worktree" | "commit" | "session" | "prompt" | "step" | "current" | "local" | "file";
+/** Mark = color + text of a row (convention: Marks predict the pick). `color` is a theme color id. */
+export interface Mark { text: string; color: string | undefined; closed?: boolean }
+
+export type RowKind = "commit" | "session" | "prompt" | "step" | "current" | "local" | "file";
 
 /** Node of the work tree. Groups hold children; leaves (commit, step, current, local) hold changes. */
 export interface Row {
@@ -55,14 +64,14 @@ export interface Row {
     name: string;
     tooltip: string;
     origin: Origin;
-    /** Worktree the row's changes come from (absolute path). */
-    worktree: string;
+    /** The linked worktree (no home worktree) the row's work comes from; undefined for home work and groups. */
+    worktree: string | undefined;
     /** Leaves: own changes in time order. Groups: empty (the engine folds the leaves). File rows: the one change. */
     changes: FileChange[];
     children: Row[];
     editing: boolean;
     /** Fold order of leaves in a group pick: commits, then steps by first edit, then local changes. */
     order: number;
-    /** Text before the mark (a worktree's branch). */
+    /** Text before the mark (the worktree and branch of linked work). */
     description?: string;
 }

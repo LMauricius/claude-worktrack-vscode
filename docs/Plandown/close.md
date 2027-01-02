@@ -15,7 +15,7 @@ Follows:
 - A step, a commit, gone work and work outside worktrees can be closed.
 - A session, a prompt or a unit of work can be closed. This closes every row inside it at that moment. Work that arrives in it later is listed as usual.
 - A row that is being edited cannot be closed, and neither can a group above it.
-- **Local changes** and worktree rows cannot be closed.
+- **Local changes** rows cannot be closed.
 - A closed row still counts as earlier work. A pick that builds on it lists it in the dialog.
 
 ## [Behavior] Closed rows

@@ -79,6 +79,6 @@ Each entry states what goes wrong, why, and what is planned. **Accepted** marks 
 ## Changes inside nested repositories are not listed
 
 - **Scope:** Local changes.
-- **Symptom:** a changed submodule, and the files of a repository or worktree that lies inside the checkout, are left out.
-- **Cause:** such changes cannot be staged as blobs of this worktree.
-- **Accepted:** git stages them in their own repository.
+- **Symptom:** a changed submodule pointer is left out. So are the files of a nested repository that the view does not show, for example one deeper than the git extension's scan depth (`git.repositoryScanMaxDepth`).
+- **Cause:** such changes cannot be staged as blobs of the outer worktree. A nested repository that the view shows lists its own changes.
+- **Accepted:** git stages them in their own repository, and raising the scan depth adds the repository to the view.
