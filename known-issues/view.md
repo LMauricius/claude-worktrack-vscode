@@ -1,12 +1,75 @@
 # Known issues: view
 
-- **Closed rows are stored per workspace.** The specification shares them between all windows of the repository. A window on another worktree has its own closed rows.
-- **Old, unproven steps stay listed.** A step whose result was committed only after further edits is never proven finished. It is marked Possibly merged only when the commit holds the change by a clean reverse merge. `git merge-file` treats edits on adjacent lines as conflicting, so a commit that also edited the lines next to the step's change does not count, and the step shows as Conflicts until it is closed.
-- **Refresh frequency while Claude works.** Every transcript write schedules a refresh (debounced by 500 ms, and at most 2 s after the first write of a burst). A refresh takes tens of milliseconds on the repositories tried so far; very large repositories have not been measured.
-- **Not tried inside VS Code yet.** The data layer, the pick engine and the marks were run against real transcripts and repositories outside the editor. The tree, decorations, menus, dialogs, diff documents, watchers and the commit message box have not been exercised in VS Code.
-- **Step names are Claude's first sentence.** A step is named after the first sentence of the text before its edits. That sentence sometimes reports a finding (for example "Confirmed: git rejects them…") instead of stating the change's intent.
-- **A row that replaced its session keeps its own icon.** The specification gives it the group's icon.
-- **Slash commands behind a caveat block get the prompt icon.** The origin is read from the start of the prompt text, while the name is read from the command tag anywhere in it.
-- **Possibly merged is tested file by file.** The specification requires one tree (the index, or one of the two commits) to hold the whole change. The implementation accepts a different tree for every file.
-- **Commits can be marked Possibly merged.** The specification forbids this mark on commits. `computeMarks` still gives it to any row whose pick would stage nothing, so a commit of another worktree that the window's index already holds shows as Possibly merged. The planned fix is to hide such commits ("Commits that the current branch holds").
-- **File order inside a step can change between refreshes.** A step lists its files in the order their chains finished replaying. Chains replay in parallel (`feed` in `model/rebuild.ts`), so two refreshes of the same records may list a step's files in different orders. Sorting the files of each step by path would make the order stable.
+Each entry states what goes wrong, why, and what is planned. **Accepted** marks a limit with no planned fix, together with the reason.
+
+## Possibly merged is tested file by file
+
+- **Scope:** steps and Local changes rows.
+- **Symptom:** a row is marked Possibly merged although no single tree holds its whole change. For example, the index holds one of its files and the window's `HEAD` holds the other. A user who skips the row because of the mark misses part of the work.
+- **Cause:** `isMerged` in `src/view/marks.ts` accepts each file when any of the three trees (the window's index, the window's `HEAD`, the row's own worktree's `HEAD`) holds it. [Behavior] Possibly merged work requires one of them to hold the whole change.
+- **Fix:** test the trees one at a time. The row is Possibly merged when, for one tree, `holds` is true for every file.
+
+## Not tried inside VS Code yet
+
+- **Scope:** the extension as a whole.
+- **Symptom:** unknown. The data layer, the pick engine and the marks were run against real transcripts and repositories outside the editor.
+- **Cause:** the tree, decorations, menus, dialogs, diff documents, watchers, the hook install dialog and the commit message box have not been exercised in VS Code. This includes the refresh ceiling of 2 seconds, and the wait of restored diff tabs for the first refresh.
+- **Fix:** run the extension in an Extension Development Host and go through every command. Check in particular whether a restored `worktrack-blob:` tab activates the extension. If it does not, add `onFileSystem:worktrack-blob` to `activationEvents`.
+
+## Commits can be marked Possibly merged
+
+- **Scope:** commits of other worktrees.
+- **Symptom:** a commit whose change the window's index already holds shows as Possibly merged. [Behavior] Unmerged commits forbids this mark on commits.
+- **Cause:** `computeMarks` in `src/view/marks.ts` gives the mark to any row whose pick would stage nothing (`p.empty`), commits included.
+- **Fix:**
+  1. A commit row whose pick would stage nothing shows Clean instead of Possibly merged.
+  2. [Behavior] Commits that the current branch holds then hides such commits once the branch contains them.
+
+## File order inside a step can change between refreshes
+
+- **Scope:** every step.
+- **Symptom:** two refreshes of the same records may list a step's files in different orders.
+- **Cause:** a step lists its files in the order in which their chains finished replaying. Chains replay in parallel (`feed` in `src/model/rebuild.ts`).
+- **Fix:** sort the files of each step by path in `build`, before the step is returned.
+
+## Slash commands behind a caveat block get the prompt icon
+
+- **Scope:** prompts that start with a `<local-command-caveat>` block.
+- **Symptom:** such a slash command shows the prompt icon, although its name is the command.
+- **Cause:** `originOf` in `src/model/naming.ts` tests the start of the text with `startsWith`, while `nameFor` finds the command tag anywhere in it.
+- **Fix:** `originOf` skips leading `<local-command-caveat>` blocks and whitespace before it tests the tags.
+
+## A row that replaced its group keeps its own icon
+
+- **Scope:** sessions and prompts with a single child.
+- **Symptom:** the child shows its own icon. [Convention] Icons of rows that replaced their group, which is not implemented yet, gives it the group's icon.
+- **Cause:** `prune` in `src/model/timeline.ts` moves the child up and changes only its name.
+- **Fix:** `prune` records the replaced group's kind and origin on the child (for example as `Row.shownAs`). `src/view/tree.ts` takes the icon from it when it is present. With nested replacements, the outermost group wins.
+
+## Closed rows are stored per workspace
+
+- **Scope:** windows on different worktrees of one repository.
+- **Symptom:** a row closed in one window stays open in a window on another worktree.
+- **Cause:** `Store` keeps the closed rows in the workspace's memento.
+- **Decision needed:** the specification does not say whether closed rows are shared between the windows of a repository. If they should be, the closed rows move to a file in the common git directory, next to the snapshot stores.
+
+## Old, unproven steps stay listed
+
+- **Scope:** steps whose result was committed only after further edits.
+- **Symptom:** such a step is never proven finished. When the commit also edited the lines next to the step's change, the step shows as Conflicts until it is closed.
+- **Cause:** a step is marked Possibly merged only when the commit holds the change by a clean reverse merge. `git merge-file` treats edits on adjacent lines as conflicting.
+- **Accepted:** closing the row removes it, and no weaker test would keep the mark honest.
+
+## Step names are Claude's first sentence
+
+- **Scope:** every step.
+- **Symptom:** a name sometimes reports a finding (for example "Confirmed: git rejects them…") instead of stating the change's intent.
+- **Cause:** a step is named after the first sentence of the text before its edits.
+- **Fix:** see [Idea] Richer sources for names (`docs/Plandown/ideas/richer-names.md`).
+
+## Refresh frequency while Claude works
+
+- **Scope:** busy sessions.
+- **Symptom:** none measured yet. Every transcript write and every snapshot schedules a refresh. The refresh is debounced by 500 ms and runs at most 2 s after the first write of a burst.
+- **Cause:** a refresh took tens of milliseconds on the repositories tried so far. Very large repositories have not been measured.
+- **Fix:** measure on a large repository before changing anything.
