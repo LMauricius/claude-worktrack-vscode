@@ -28,6 +28,13 @@ Implements:
 - [Behavior] Implemented by
 - [Convention] Implemented by
 
+# [Idea] A proposal that is not decided yet; done once it is implemented or dropped
+
+Refines:
+- [Feature] Refined by
+- [Behavior] Refined by
+- [Convention] Refined by
+
 # [Bug] Behavior that differs from the specification; done once it is fixed
     $meta:
       color: '#c0392b'
