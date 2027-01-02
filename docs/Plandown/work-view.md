@@ -70,7 +70,7 @@ Changes Claude makes to files under no worktree are listed separately. Nothing m
 
 - Clicking a row focuses and expands it. Clicking it again collapses or expands it.
 - Clicking a file previews its diff. You can also open the diff in a regular tab, or open the file itself.
-- Clicking never changes anything. Commands are in the context menu.
+- Clicking a row never changes anything. Commands are in the context menu; **Pick** also appears as a button when you hover over a row.
 
 ### [Behavior] Following Current
     done: false

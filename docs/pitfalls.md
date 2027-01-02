@@ -29,7 +29,7 @@ Claude Worktrack touches repositories full of uncommitted work. Losing any of it
 - **Never apply part of a pick.** Prepare every object first, then write the index once. A declined dialog writes nothing.
 - **Never suggest a destructive command.** Dialogs, messages and documentation must not recommend discarding changes, checking files out, resetting or cleaning. Any of these can destroy unstaged work, and readers follow such advice without checking.
 - **Never revert files that hold someone else's uncommitted work.** Edits made in the same file as unrelated local work cannot be undone by restoring an older version; that loses the local work too. Undo such edits change by change, after showing the user what will happen.
-- **Never bind a pick to a click.** Clicks focus, toggle and follow. Everything that writes the index sits in the context menu, behind a dialog where the outcome is not obvious.
+- **Never bind a pick to a click.** Clicks focus, toggle and follow. Everything that writes the index is an explicit command (the context menu, or the **Pick** button shown on hover), behind a dialog where the outcome is not obvious.
 
 ## One behavior per command
 

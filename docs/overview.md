@@ -50,7 +50,7 @@ The mark of a row tells you what happens when you pick it: it applies cleanly, i
 | Possibly merged | The mark (purple) of work that a commit seems to contain, without proof. It stays listed. |
 | Row           | One line of the view.                                                                                |
 | Group         | A row that holds other rows: a worktree, a session, a prompt or a unit of work.                      |
-| Command       | Something you run on a row from its context menu, such as **Pick**, **Close**, **Reopen** or **Show**. |
+| Command       | Something you run on a row from its context menu, such as **Pick**, **Close**, **Reopen** or **Show**. **Pick** is also a button shown on hover. |
 | Pick          | The command that stages a row's change. "A pick" is one run of it.                                   |
 | Mark          | The color and text of a row that predict its pick, or tell that the work was already taken.          |
 | Close         | The command that hides a row from the list. **Reopen** brings it back.                               |

@@ -14,7 +14,7 @@
       "scm": [{ "id": "worktrack.work", "name": "Claude Worktrack" }]
     },
     "commands": [
-      { "command": "worktrack.pick", "title": "Pick", "category": "Worktrack" },
+      { "command": "worktrack.pick", "title": "Pick", "category": "Worktrack", "icon": "$(add)" },
       { "command": "worktrack.close", "title": "Close", "category": "Worktrack" },
       { "command": "worktrack.reopen", "title": "Reopen", "category": "Worktrack" },
       { "command": "worktrack.show", "title": "Show", "category": "Worktrack" },
@@ -34,6 +34,7 @@
       ],
       "view/item/context": [
         { "command": "worktrack.pick", "when": "view == worktrack.work && viewItem =~ /\\bpickable\\b/", "group": "1_pick" },
+        { "command": "worktrack.pick", "when": "view == worktrack.work && viewItem =~ /\\bpickable\\b/", "group": "inline" },
         { "command": "worktrack.close", "when": "view == worktrack.work && viewItem =~ /\\bclosable\\b/", "group": "2_close" },
         { "command": "worktrack.reopen", "when": "view == worktrack.work && viewItem =~ /\\bclosed\\b/", "group": "2_close" },
         { "command": "worktrack.show", "when": "view == worktrack.work && viewItem =~ /\\bshowable\\b/", "group": "3_show" },
