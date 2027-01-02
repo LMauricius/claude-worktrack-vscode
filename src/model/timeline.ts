@@ -1,7 +1,7 @@
 import { promises as fs } from "fs";
 import * as path from "path";
 import * as g from "../git/git";
-import type { BlobId, FileChange, RepoPath, Row, RowKind, Worktree } from "../types";
+import type { BlobId, FileChange, Link, RepoPath, Row, RowKind, Worktree } from "../types";
 import { Lru } from "../util/lru";
 import { statKey } from "../util/stat";
 import type { Layout } from "../workspace/locate";
@@ -423,9 +423,31 @@ async function localRows(inp: Inputs, changes: Change[]): Promise<Row[]> {
     return rows;
 }
 
+// --- Links ---
+
+/**
+ * Link every change to the change before it of the same worktree and path, when it starts exactly where that one
+ * ended (design: Earlier work found through links). Leaves in fold order: commits, steps by first edit, local
+ * changes. Runs before `prune`, so closed rows link too. One pass; a link is a pointer, not a lookup.
+ */
+function link(rows: Row[]): void {
+    const leaves: Row[] = [];
+    const walk = (r: Row): void => { if (r.kind === "session" || r.kind === "prompt") r.children.forEach(walk); else leaves.push(r); };
+    rows.forEach(walk);
+    const last = new Map<string, Link>(); // worktree + path → newest change so far
+    for (const l of sortBy(leaves, r => r.order)) for (const c of l.changes) {
+        const k = `${c.worktree}\0${c.path}`, prev = last.get(k);
+        // A change that ends at the disk has no after blob to compare (and no later change of its file is listed).
+        if (prev && !prev.change.disk && prev.change.after === c.before) c.from = prev;
+        last.set(k, { row: l, change: c });
+    }
+}
+
 export async function buildTimeline(inp: Inputs): Promise<Row[]> {
     const listed = await Promise.all(inp.layout.worktrees.map(wt => commitRows(inp, wt)));
     const changes = await unfinished(inp, await changesOf(inp), listed);
     const commits = sortBy(listed.flatMap(l => l.rows), r => r.order);
-    return prune(inp, [...commits, ...sessionRows(inp, changes), ...await localRows(inp, changes)]);
+    const rows = [...commits, ...sessionRows(inp, changes), ...await localRows(inp, changes)];
+    link(rows);
+    return prune(inp, rows);
 }

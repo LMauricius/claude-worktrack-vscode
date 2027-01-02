@@ -2,7 +2,7 @@ import * as path from "path";
 import * as vscode from "vscode";
 import { IndexBusy } from "../git/git";
 import { hookState, installHooks, removeHooks } from "../hooks/install";
-import { allLeaves, byTarget, changeKey, commit, leaves, simulateAll, targets } from "../pick/engine";
+import { allLeaves, byTarget, changeKey, commit, judge, leaves, simulateAll, targets, type Plan } from "../pick/engine";
 import { taken } from "../pick/marks";
 import type { Store } from "../state/store";
 import type { Mark, Row, RowId } from "../types";
@@ -11,7 +11,7 @@ import type { Layout } from "../workspace/locate";
 import { blobUri } from "./content";
 
 /**
- * Command handlers. Pick is the only index writer and always goes leaves → simulate → (refusal) → one write.
+ * Command handlers. Pick is the only index writer and always goes leaves → judge → (dialog or refusal) → one write.
  * Refusals name their causes and a safe next step; nothing here ever suggests discarding work.
  */
 
@@ -41,6 +41,22 @@ function addToMessage(worktree: string, name: string): void {
     if (!value.split("\n").includes(name)) repo.inputBox.value = value ? `${value}\n${name}` : name;
 }
 
+/** Names of rows for a dialog, one bullet each: the first ones, then how many more. Why: a long chain must not fill the screen. */
+function listNames(rows: Row[], max = 10): string {
+    const names = rows.slice(0, max).map(r => `• ${r.name}`);
+    if (rows.length > max) names.push(`…and ${rows.length - max} more`);
+    return names.join("\n");
+}
+
+/** Refusal of a true conflict (behavior: Picking work that conflicts). Nothing was staged. */
+function refuseConflict(row: Row, conflicts: string[]): void {
+    const files = conflicts.map(f => vscode.workspace.asRelativePath(f));
+    void vscode.window.showWarningMessage(`"${row.name}" conflicts with the staged content in ${files.length} file(s). Nothing was staged.`, {
+        modal: true,
+        detail: `${files.join("\n")}\n\nThe change was made on content that neither the index nor any earlier row holds, so including earlier work would not help. Stage this change by hand.`,
+    });
+}
+
 // --- Commands ---
 
 async function pick(app: App, row: Row): Promise<void> {
@@ -52,21 +68,28 @@ async function pick(app: App, row: Row): Promise<void> {
         return;
     }
     try {
-        const ts = await targets(layout);
-        const plan = await simulateAll(ts, ls.flatMap(l => l.changes), true);
-        if (plan.outcome.kind === "conflicts") {
-            const files = plan.outcome.files.map(f => vscode.workspace.asRelativePath(f));
-            void vscode.window.showWarningMessage(`"${row.name}" conflicts with the staged content in ${files.length} file(s). Nothing was staged.`, {
+        let ts = await targets(layout);
+        const v = await judge(ts, ls, app.store.isClosed, true);
+        if (v.kind === "conflicts") { refuseConflict(row, v.files); return; }
+        let plan: Plan = v.plan, picked = ls;
+        if (v.kind === "needs") {
+            const choice = await vscode.window.showInformationMessage(`"${row.name}" was made on ${v.earlier.length} earlier row(s) that are not staged.`, {
                 modal: true,
-                detail: `${files.join("\n")}\n\nThe change may build on earlier work that is not staged yet. Pick the earlier rows first, or pick the group that holds them.`,
-            });
-            return;
+                detail: `${listNames(v.earlier)}\n\nIt conflicts without them. Include earlier work stages them together with it.`,
+            }, "Include earlier work");
+            if (choice !== "Include earlier work") return;
+            // The indexes may have changed while the dialog was open: read them again and fold the same rows.
+            // Earlier rows first: a stable sort keeps them ahead of picked rows that share their fold position.
+            picked = [...v.earlier, ...ls].sort((a, b) => a.order - b.order);
+            ts = await targets(layout);
+            plan = await simulateAll(ts, picked.flatMap(l => l.changes), true);
+            if (plan.outcome.kind === "conflicts") { refuseConflict(row, plan.outcome.files); return; }
         }
         // Working files are stored once per version, so a key names the blob the write stages. A file that changed
         // since the fold gives another key; its mark is then ignored, which only shows the row's outcome instead.
         // Keys are kept per index: a row of several repositories is Staged while every index holds its part.
         const keys = new Map<string, Map<string, string>>();
-        for (const l of ls) for (const [t, list] of byTarget(ts, l.changes)) {
+        for (const l of picked) for (const [t, list] of byTarget(ts, l.changes)) {
             const k = await changeKey(t, list);
             if (k === undefined) continue;
             if (!keys.has(t.cwd)) keys.set(t.cwd, new Map());
@@ -75,7 +98,12 @@ async function pick(app: App, row: Row): Promise<void> {
         if (plan.parts.some(p => p.prepared.writes.length)) await commit(plan);
         else void vscode.window.showInformationMessage(`The index already holds "${row.name}".`);
         for (const [cwd, k] of keys) await app.store.markStaged(cwd, k);
-        for (const p of plan.parts) addToMessage(p.t.cwd, row.name);
+        // Earlier rows first, in fold order, each only in the repositories it changes; then the picked row.
+        const earlier = picked.filter(l => !ls.includes(l));
+        for (const p of plan.parts) {
+            for (const l of earlier) if (byTarget(ts, l.changes).has(p.t)) addToMessage(p.t.cwd, l.name);
+            addToMessage(p.t.cwd, row.name);
+        }
     } catch (e) {
         app.log(`pick ${row.id}: ${e instanceof Error ? e.message : String(e)}`);
         void vscode.window.showErrorMessage(e instanceof IndexBusy

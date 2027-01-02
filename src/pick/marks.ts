@@ -1,5 +1,5 @@
 import type { Entry } from "../git/git";
-import { allLeaves, byTarget, changeKey, holds, isLeaf, leaves, simulateAll, type Targets } from "./engine";
+import { allLeaves, byTarget, changeKey, holds, isLeaf, judge, leaves, type Targets } from "./engine";
 import type { FileChange, Mark, RepoPath, Row, RowId } from "../types";
 
 /**
@@ -13,6 +13,7 @@ const EDITING: Mark = { text: "Editing", color: "worktrack.editing" };
 const STAGED: Mark = { text: "Staged", color: "worktrack.staged", struck: true };
 const MERGED: Mark = { text: "Possibly merged", color: "worktrack.possiblyMerged", struck: true };
 const CLEAN: Mark = { text: "Clean", color: "worktrack.clean" };
+const NEEDS: Mark = { text: "Needs earlier work", color: undefined }; // plain: no color of its own
 const CONFLICTS: Mark = { text: "Conflicts", color: "worktrack.conflict" };
 
 /**
@@ -75,8 +76,8 @@ export async function computeMarks(roots: Row[], ts: Targets, isClosed: (id: Row
             // The leaf marks are in place (children first). A group folds its unstaged leaves, as its pick does; some
             // are unstaged, since not all are Staged. A clean fold that stages nothing: the indexes hold the change.
             const open = isLeaf(r) ? ls : leaves(r, taken(marks, isClosed));
-            const p = await simulateAll(ts, open.flatMap(l => l.changes), false);
-            m = p.outcome.kind === "conflicts" ? CONFLICTS : p.empty ? MERGED : CLEAN;
+            const v = await judge(ts, open, isClosed, false);
+            m = v.kind === "conflicts" ? CONFLICTS : v.kind === "needs" ? NEEDS : v.plan.empty ? MERGED : CLEAN;
         }
         marks.set(r.id, closed ? { text: [m.text, "Closed"].filter(Boolean).join(" · "), color: m.color, closed, struck: true } : m);
     };

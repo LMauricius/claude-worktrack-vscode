@@ -22,11 +22,11 @@ A row's mark tells what a pick of that row would do, or that the work has alread
 
 The color shows the outcome of the pick:
 
-| Outcome            | Color         | Meaning                                         |
-|--------------------|---------------|-------------------------------------------------|
-| Clean              | Green         | The change applies cleanly.                     |
-| Needs earlier work | Plain         | The change builds on work that is not staged.   |
-| Conflicts          | Red           | The change conflicts with the staged content.   |
+| Outcome            | Color         | Meaning                                                                         |
+|--------------------|---------------|---------------------------------------------------------------------------------|
+| Clean              | Green         | The change applies cleanly by itself.                                           |
+| Needs earlier work | Plain         | The change conflicts by itself, but applies cleanly with the earlier work it was made on. |
+| Conflicts          | Red           | The change conflicts even with the earlier work it was made on.                 |
 
 The state of the work replaces or alters that color:
 

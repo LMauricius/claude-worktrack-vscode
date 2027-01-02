@@ -45,7 +45,16 @@ export interface FileChange {
      * the content); without it, an existing index entry keeps its mode and a new one gets `mode`.
      */
     beforeMode?: string;
+    /**
+     * The change of the same worktree and path that this one starts from: its after side is this change's before
+     * side, byte for byte (design: Earlier work found through links). Set once per refresh; never to a change that
+     * ends at the working file. Absent: the chain breaks here, or this is the file's first listed change.
+     */
+    from?: Link;
 }
+
+/** A leaf and one of its changes. Holds the row itself, so closed and hidden rows stay reachable. */
+export interface Link { row: Row; change: FileChange }
 
 /** Outcome of a pick, computed by the pick engine (convention: Marks predict the pick). Conflict paths are absolute. */
 export type Outcome =

@@ -55,17 +55,28 @@ Follows:
 - [Convention] Marks predict the pick
 
 ## [Behavior] Picking work that needs earlier work
-    done: false
+    done: true
 
-When the picked change builds on work that is not staged, a dialog lists that work. You choose one of the following:
+A change that applies cleanly by itself is staged alone, without a dialog. This holds even when it was made on top of work that is not staged.
 
-- **Stage All** stages the earlier work and the picked change.
-- **Apply Only This** stages the picked change alone. The earlier work is not marked as staged.
+When the change conflicts by itself but applies cleanly together with the earlier work it was made on, a dialog lists that earlier work. You choose one of the following:
+
+- **Include earlier work** stages the earlier work and the picked change together.
+- **Cancel** changes nothing.
+
+The earlier work is found file by file. Starting at each conflicting file, the pick goes back through the rows that changed the file before, newest first, until it reaches a state that the index already holds. Staging a row stages all of its files, so the other files of every row found are followed back as well.
+
+- Closed rows are passed over. They are never staged, but the rows before them still count.
+- The earlier work of a group leaves out the rows of the group itself.
+- **Include earlier work** adds the names of the earlier rows to the commit message box, in the order they were made, before the name of the picked row. Each name goes only to the repositories that its row changes.
+
+Follows:
+- [Convention] Marks predict the pick
 
 ## [Behavior] Picked work is marked Staged
     done: true
 
-- Once a pick has put a row into the index, that row is marked **Staged**. A picked group marks every row it staged, and **Stage All** also marks the earlier work.
+- Once a pick has put a row into the index, that row is marked **Staged**. A picked group marks every row it staged, and **Include earlier work** also marks the earlier work.
 - Only a pick sets the mark. Work that you stage by hand is not marked **Staged**; once the index holds it, it is marked **Possibly merged** instead.
 - The mark is all that changes. The row stays listed, in its place.
 - The mark tells about the indexes of the home worktrees. A window on other worktrees shows its own marks.
@@ -80,7 +91,7 @@ Follows:
 ## [Behavior] Picking work that conflicts
     done: false
 
-A dialog lists the conflicting files. You choose one of the following:
+A change conflicts when it conflicts by itself and also together with the earlier work it was made on (see [Behavior] Picking work that needs earlier work). A dialog lists the conflicting files. You choose one of the following:
 
 - Stage the files as merge conflicts, which you resolve as usual.
 - Cancel, which changes nothing.

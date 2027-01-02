@@ -199,6 +199,57 @@ export async function simulateAll(ts: Targets, changes: FileChange[], prepare: b
     };
 }
 
+// --- Judging ---
+
+/**
+ * Earlier rows that `ls` was made on and that the indexes lack, in fold order (design: Earlier work found through
+ * links). Walks back from `start` along `from` links. A file's walk stops at a row whose after side its target's index
+ * holds, at a row of `ls`, at a change already walked, or where the links end. Closed rows are passed over. A row
+ * taken adds all its changes to the walk, since staging it stages all its files. Each change is walked once.
+ */
+function ancestry(ts: Targets, ls: Row[], start: FileChange[], isClosed: (id: string) => boolean): Row[] {
+    const own = new Set(ls.map(l => l.id));
+    const seen = new Set<FileChange>(), out = new Map<string, Row>();
+    const todo = [...start];
+    while (todo.length) {
+        for (let at = todo.pop()!.from; at; at = at.change.from) {
+            const { row, change } = at;
+            if (own.has(row.id) || seen.has(change)) break;
+            seen.add(change);
+            const t = ts.get(change.worktree);
+            if (!t || t.index.get(change.path)?.blob === change.after) break; // the index holds this state (or no target)
+            if (isClosed(row.id)) continue; // passed over: the rows before it still count
+            if (!out.has(row.id)) { out.set(row.id, row); todo.push(...row.changes); }
+            break; // this change is in `todo` now, and walks on from there
+        }
+    }
+    return [...out.values()].sort((a, b) => a.order - b.order);
+}
+
+/**
+ * What a pick of `ls` does (convention: Marks predict the pick; marks and picks both call it):
+ * - clean: `ls` alone folds cleanly; `plan` stages it;
+ * - needs: `ls` alone conflicts, but folds cleanly after `earlier`; `plan` stages both;
+ * - conflicts: both folds conflict (or nothing earlier was found); `files` of the last fold.
+ */
+export type Verdict =
+    | { kind: "clean"; plan: Plan }
+    | { kind: "needs"; plan: Plan; earlier: Row[] }
+    | { kind: "conflicts"; files: string[] };
+
+export async function judge(ts: Targets, ls: Row[], isClosed: (id: string) => boolean, prepare: boolean): Promise<Verdict> {
+    const alone = await simulateAll(ts, ls.flatMap(l => l.changes), prepare);
+    if (alone.outcome.kind === "clean") return { kind: "clean", plan: alone };
+    // Walk only from the conflicting files; conflict paths are absolute, below each change's target.
+    const files = new Set(alone.outcome.files);
+    const start = ls.flatMap(l => l.changes.filter(c => { const t = ts.get(c.worktree); return t && files.has(path.join(t.cwd, c.path)); }));
+    const earlier = ancestry(ts, ls, start, isClosed);
+    if (!earlier.length) return { kind: "conflicts", files: alone.outcome.files };
+    // Earlier rows first: a stable sort keeps them ahead of picked rows that share their fold position.
+    const plan = await simulateAll(ts, [...earlier, ...ls].sort((a, b) => a.order - b.order).flatMap(l => l.changes), prepare);
+    return plan.outcome.kind === "clean" ? { kind: "needs", plan, earlier } : { kind: "conflicts", files: plan.outcome.files };
+}
+
 /**
  * Key of the changes of one leaf in one target, as a pick would stage them: each file's after side, a working file
  * as the blob it is staged as. Why: a Staged mark holds only while its row still shows the change that was picked (a
