@@ -117,17 +117,24 @@ async function hooks(app: App, install: boolean, ask = true): Promise<void> {
     }
 }
 
+/** Least time between two offers of the hooks (ms). */
+const OFFER_EVERY = 24 * 3600 * 1000;
+
 /**
  * Offer the hooks when the extension starts (behavior: Snapshot hooks): an update when ours point at another copy of
  * the script, else the install dialog unless it was declined for good. `memento`: global state, shared by all windows.
- * Nothing is written without a click.
+ * One offer per day across all windows: the first window to start claims it, so a restart with many windows open shows
+ * it once. Nothing is written without a click.
  */
 export async function offerHooks(app: App, memento: vscode.Memento): Promise<void> {
     const state = await hookState(await app.script());
+    if (state === "installed" || (state === "absent" && memento.get("hooksDeclined", false))) return;
+    if (Date.now() - memento.get("hooksOffered", 0) < OFFER_EVERY) return;
+    await memento.update("hooksOffered", Date.now());
     if (state === "outdated") {
         const choice = await vscode.window.showInformationMessage("Claude Worktrack's snapshot hooks point at an older copy of their script.", "Update");
         if (choice) await hooks(app, true, false);
-    } else if (state === "absent" && !memento.get("hooksDeclined", false)) {
+    } else {
         const choice = await vscode.window.showInformationMessage(
             "Claude Worktrack can show exactly what each step changed, shell commands included, with snapshot hooks in Claude Code.", "Install…", "Don't Ask Again");
         if (choice === "Install…") await hooks(app, true);
