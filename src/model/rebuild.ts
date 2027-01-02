@@ -62,8 +62,12 @@ const GAP: Side = { gap: true };
  * A file's state at a prompt boundary. null: the file is absent. `stale`: read from a working file that changed after
  * the prompt ended (or is absent), or undone from such a state. It may hold later work (another session, edits by
  * hand), so nothing undone from it becomes a gap, which would claim that work.
+ * `head`: only on a stale working file, HEAD's version of it (stale too: it may hold later commits), which derive
+ * tries first. Why: states undone from the disk hold the edits by hand, so no commit holds them byte for byte and
+ * committed work comes back as Possibly merged. The disk stays the fallback, for Claude's work that HEAD lacks.
+ * Never copied into a derived start: only the working file itself is read at two states.
  */
-interface Anchor { blob: BlobId | null; text: string | null; stale?: true }
+interface Anchor { blob: BlobId | null; text: string | null; stale?: true; head?: Anchor }
 
 /** What a prompt knows of a file at its start, for the prompt before it. undefined: unknown (no derivation). */
 type Boundary = Tracked | Anchor | undefined;
@@ -148,9 +152,18 @@ function rangesIn(list: number[], from: number, lo: number, hi: number): number[
 /**
  * A file's text as an anchor, from `file` (the working file `abs`, or a backup of it): absent when the working file
  * does not exist, undefined when unreadable, not UTF-8 or not owned. `end` (ms): when the prompt ended; a working
- * file modified later is stale. Its mtime is read after its content, so a write in between counts as later.
+ * file modified later is stale. Its mtime is read after its content, so a write in between counts as later. A stale
+ * one carries HEAD's version as `head`, unless HEAD equals it.
  */
 async function readAnchor(abs: string, file: string, blobs: Blobs, end: number): Promise<Anchor | undefined> {
+    const disk = await readFileAnchor(abs, file, blobs, end);
+    if (!disk?.stale) return disk; // only a working file is ever stale
+    const head = await blobs.head(abs);
+    return head && head.blob !== disk.blob ? { ...disk, head: { ...head, stale: true } } : disk;
+}
+
+/** readAnchor without the HEAD alternative. */
+async function readFileAnchor(abs: string, file: string, blobs: Blobs, end: number): Promise<Anchor | undefined> {
     let buf: Buffer;
     try { buf = await fs.readFile(file); } catch (e: any) { return e?.code === "ENOENT" && file === abs ? { blob: null, text: null, stale: true } : undefined; }
     const mtime = file !== abs ? -Infinity : (await fs.stat(file).catch(() => undefined))?.mtimeMs ?? Infinity;
@@ -287,9 +300,14 @@ function undo(e: Tagged, after: string | null): string | null | undefined {
 
 /**
  * The chain of a file without a recorded start: its edits (one file, with payloads) undone from `anchor`, newest
- * first. Only one text is held at a time. Returns the chain and its start, which is the anchor of the prompt before.
+ * first, from `anchor.head` when its edits undo from it. Only one text is held at a time, besides the anchor's own
+ * (two with `head`). Returns the chain and its start, which is the anchor of the prompt before.
  */
 async function derive(abs: string, edits: Tagged[], anchor: Anchor, time: string, blobs: Blobs): Promise<{ chain: Chain; start: Anchor } | undefined> {
+    if (anchor.head) {
+        const d = await derive(abs, edits, anchor.head, time, blobs);
+        if (d) return d;
+    }
     const list = [...edits].sort(byTime);
     const states: (BlobId | null)[] = [anchor.blob];
     let text = anchor.text;

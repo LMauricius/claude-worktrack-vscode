@@ -35,6 +35,11 @@ export interface Blobs {
      * strict UTF-8). null blob: the tree lacks the file. undefined: no regular file, unreadable or not UTF-8.
      */
     treeAnchor(worktree: string, store: string, tree: string, abs: string): Promise<{ blob: BlobId | null; text: string | null } | undefined>;
+    /**
+     * A file's state in the HEAD of its worktree, as treeAnchor gives it. Why: a working file edited after a prompt
+     * ended is a poor anchor (see Anchor.head in rebuild), and HEAD does not move with edits by hand.
+     */
+    head(abs: string): Promise<{ blob: BlobId | null; text: string | null } | undefined>;
 }
 
 /**
@@ -130,6 +135,18 @@ export function blobStore(worktrees: Worktree[], eol: (worktree: string) => g.Eo
                 return { blob, text: UTF8.decode(await g.readBlob(worktree, blob)) };
             } catch {
                 return undefined; // store gone, or not UTF-8
+            }
+        },
+        async head(abs) {
+            const o = owner(worktrees, abs);
+            if (!o) return undefined;
+            try {
+                const e = (await g.readTree(o.wt.path, o.wt.head)).get(o.rel);
+                if (!e) return { blob: null, text: null };
+                if (e.mode === "120000") return undefined; // a link's target is no content (symlinks unsupported)
+                return { blob: e.blob, text: UTF8.decode(await g.readBlob(o.wt.path, e.blob)) };
+            } catch {
+                return undefined; // no commit yet, or not UTF-8
             }
         },
     };
