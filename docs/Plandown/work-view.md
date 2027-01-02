@@ -56,7 +56,7 @@ A commit of another worktree is also hidden once the current branch contains its
 Claude's work is grouped by session, then prompt. Worktrees and repositories form no group.
 
 - A group level appears only when it separates two or more things.
-- A group with a single child is replaced by that child. The group's name moves in front of the child's name, as with compact folders. A name that the row above already shows is not repeated.
+- A group with a single child is replaced by that child. The group's name moves in front of the child's name, as with compact folders. A name that the row above already shows is not repeated. A long group name is shortened in front of the child's, so that every name stays readable; the tooltip shows it whole.
 - Changed files show as a flat list.
 
 ### [Behavior] Units of work

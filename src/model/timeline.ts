@@ -264,10 +264,27 @@ const laneOf = (wt: Worktree): string => (wt.home ? "" : wt.path);
 /** Name suffix and description of linked work: its worktree, and the branch before the mark. */
 const linked = (wt: Worktree) => ({ suffix: ` · ${path.basename(wt.path)}`, description: `${path.basename(wt.path)} · ${wt.branch ?? "detached"}` });
 
+/** Longest part (code points) that a group adds in front of a merged name. */
+const PART = 24;
+
+/**
+ * A group's part of a merged name: cut to PART code points, at the last space past its middle if any, plus "…".
+ * Why: merged names grow with each group level; cut parts keep every level readable in a narrow view, while the
+ * child's own name, which tells the rows apart, stays whole. Spread into code points keeps surrogate pairs whole.
+ */
+function part(name: string): string {
+    const cps = [...name];
+    if (cps.length <= PART) return name;
+    const cut = cps.slice(0, PART - 1).join("");
+    const space = cut.lastIndexOf(" ");
+    return (space >= cut.length / 2 ? cut.slice(0, space) : cut).trimEnd() + "…";
+}
+
 /**
  * Hide closed leaves (unless shown) and empty groups. A session or prompt with one row is replaced by it, its name in
- * front (compact folders); a name that the child already starts with, or that `above` (the row the group sits in)
- * already shows, is not repeated. Why `above`: a session takes its first prompt's name.
+ * front (compact folders), cut by `part`; a name that the child already starts with, or that `above` (the row the
+ * group sits in) already shows, is not repeated. Why `above`: a session may take its first prompt's name. A cut name
+ * is shown whole in the tooltip.
  */
 function prune(inp: Inputs, rows: Row[], above?: string): Row[] {
     const out: Row[] = [];
@@ -277,7 +294,11 @@ function prune(inp: Inputs, rows: Row[], above?: string): Row[] {
             if (!r.children.length) continue;
             if (r.children.length === 1) {
                 const only = r.children[0]!;
-                if (only.name !== r.name && r.name !== above && !only.name.startsWith(`${r.name} › `)) only.name = `${r.name} › ${only.name}`;
+                const p = part(r.name);
+                if (only.name !== r.name && r.name !== above && !only.name.startsWith(`${p} › `)) {
+                    only.name = `${p} › ${only.name}`;
+                    if (p !== r.name) only.tooltip = `${r.name}\n${only.tooltip}`;
+                }
                 out.push(only);
                 continue;
             }
