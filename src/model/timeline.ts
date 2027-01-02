@@ -159,8 +159,9 @@ async function reverted(cwd: string, tip: BlobId | undefined, before: BlobId | u
 /**
  * Drop changes that are proven committed, no-ops and ignored files, and resolve the before sides of gaps.
  * A file is proven (rule 1) when a prover has a commit made at or after the step's `since` that holds it byte for byte
- * as the step left it, and the prover's tip has not reverted it; or (rule 2) when a later step of the same worktree
- * changed it and is proven for it. Current is never proven.
+ * as the step left it, and the prover's tip has not reverted it; or when the HEAD of its repository's home worktree
+ * holds it so, however old that commit is (a file changed and changed back, with nothing left to pick); or (rule 2)
+ * when a later step of the same worktree changed it and is proven for it. Current is never proven.
  */
 async function unfinished(inp: Inputs, changes: Change[], listed: Listed[]): Promise<Change[]> {
     if (!changes.length) return [];
@@ -174,6 +175,8 @@ async function unfinished(inp: Inputs, changes: Change[], listed: Listed[]): Pro
     // `before` null: no revert test (see the caller). A working-file side is no stored blob to merge: any other tip
     // state counts as a revert, since the disk then holds work that the tip lacks.
     const committed = async (c: Change, before: BlobId | undefined | null, after: BlobId | undefined): Promise<boolean> => {
+        const home = inp.layout.homes.get(c.wt.repo);
+        if (home && inp.trees.get(home.path)!.get(c.rel)?.blob === after) return true; // undefined === undefined: absent in both
         for (const p of proofs.get(c.wt.repo) ?? []) {
             const t = p.states.get(`${c.rel}\0${after ?? "-"}`), tip = p.tip.get(c.rel)?.blob;
             if (t === undefined || t < Math.floor(c.since / 1000)) continue;

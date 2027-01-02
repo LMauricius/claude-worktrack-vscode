@@ -38,6 +38,8 @@ The proving commit must be newer than the step. For **Unrecorded changes**, it m
 1. The commit holds the file byte for byte as the step left it, and the newest commit of its branch has not reverted the change. The change counts as reverted when it would apply to that commit again cleanly and change it. Later work on the same lines therefore never undoes the proof.
 2. A later step of the same worktree changed the file and is proven for it. The later state was built on the earlier one.
 
+A file is also proven when the newest commit of the current branch holds it byte for byte as the step left it, however old that commit is. This covers a file that was changed and changed back: nothing of it is left to pick.
+
 - Staged work is not finished. It stays listed and is marked **Staged**.
 - A step that is not finished leaves the list only when you close it or, if it is gone work, when it expires.
 - Files ignored by git are never listed.
