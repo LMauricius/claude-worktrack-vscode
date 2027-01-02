@@ -4,6 +4,7 @@ import * as g from "../git/git";
 import type { BlobId, Worktree } from "../types";
 import { Lru } from "../util/lru";
 import { within } from "../util/paths";
+import { storeDir } from "../records/snapshots";
 
 /**
  * Side resolution, injected into rebuild so that rebuild stays free of git (testable) and keeps only blob ids.
@@ -18,6 +19,22 @@ export interface Blobs {
     backups(abs: string, files: string[]): Promise<(BlobId | undefined)[]>;
     /** Blob id of replayed text, filtered as `abs`. undefined: not owned. */
     text(abs: string, text: string): Promise<BlobId | undefined>;
+    /**
+     * The worktree whose snapshots a session with recorded `cwd` takes (the deepest one holding it), the session's
+     * store, and whether that worktree stages a path (a file of a nested worktree is not in its snapshots).
+     * undefined: no worktree holds the cwd.
+     */
+    snapshotted(cwd: string | undefined, session: string): { worktree: string; store: string; holds(abs: string): boolean } | undefined;
+    /**
+     * Changed files of each tree pair (design: Prompt steps from hook snapshots), as absolute paths, with every blob
+     * already copied into the repository. null: absent. Cached by tree pair: trees never change.
+     */
+    treeChanges(worktree: string, store: string, pairs: [string, string][]): Promise<{ abs: string; from: BlobId | null; to: BlobId | null }[][]>;
+    /**
+     * A file's state in a snapshot tree, as an anchor for the prompts before (blob copied into the repository, text
+     * strict UTF-8). null blob: the tree lacks the file. undefined: no regular file, unreadable or not UTF-8.
+     */
+    treeAnchor(worktree: string, store: string, tree: string, abs: string): Promise<{ blob: BlobId | null; text: string | null } | undefined>;
 }
 
 /**
@@ -35,9 +52,14 @@ export function owner(worktrees: Worktree[], abs: string): { wt: Worktree; rel: 
 /** Immutable inputs map to immutable blobs, so these caches never go stale; each is bounded (pitfalls). */
 const backupBlobs = new Lru<string, BlobId>(50_000); // worktree + path + hash mode + backup copy → blob
 const textBlobs = new Lru<string, BlobId>(20_000); // worktree + path + hash mode + sha1(text) → blob
+/** Worktree + store + tree pair → changed files, whose blobs are copied already. Trees are immutable. */
+const treeDiffs = new Lru<string, { abs: string; from: BlobId | null; to: BlobId | null }[]>(20_000);
 
-/** `eol`: hash mode rules of a worktree for this refresh (see g.EolMode). */
-export function blobStore(worktrees: Worktree[], eol: (worktree: string) => g.Eol): Blobs {
+/** Strict UTF-8 that keeps a BOM, as rebuild reads files: other encodings must fail. */
+const UTF8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+
+/** `common`: the repository's common git dir, where the stores live. `eol`: hash mode rules of a worktree for this refresh (see g.EolMode). */
+export function blobStore(worktrees: Worktree[], common: string, eol: (worktree: string) => g.Eol): Blobs {
     return {
         key: worktrees.map(w => w.path).join("\0"),
         owns: abs => owner(worktrees, abs) !== undefined,
@@ -61,6 +83,46 @@ export function blobStore(worktrees: Worktree[], eol: (worktree: string) => g.Eo
             let id = textBlobs.get(k);
             if (!id) textBlobs.set(k, (id = await g.hashContent(o.wt.path, o.rel, text, mode)));
             return id;
+        },
+        snapshotted(cwd, session) {
+            // The deepest worktree holding cwd: show-toplevel of the hook's project dir names the same one.
+            let best: Worktree | undefined;
+            for (const w of worktrees) if (cwd && within(w.path, cwd) && (!best || w.path.length > best.path.length)) best = w;
+            const store = best && storeDir(common, session);
+            if (!best || !store) return undefined;
+            const wt = best.path;
+            return { worktree: wt, store, holds: abs => owner(worktrees, abs)?.wt.path === wt };
+        },
+        async treeChanges(worktree, store, pairs) {
+            const k = ([a, b]: [string, string]) => `${worktree}\0${store}\0${a}\0${b}`;
+            const got = new Map<string, { abs: string; from: BlobId | null; to: BlobId | null }[]>();
+            const todo = new Map<string, [string, string]>();
+            for (const p of pairs) { const hit = treeDiffs.get(k(p)); if (hit) got.set(k(p), hit); else todo.set(k(p), p); }
+            if (todo.size) {
+                const list = [...todo.values()];
+                const diffs = await g.diffTrees(worktree, store, list);
+                const ids = new Set(diffs.flat().flatMap(c => [c.from, c.to]).filter((b): b is BlobId => b !== undefined));
+                await g.copyObjects(worktree, store, [...ids]); // before caching: a cached pair's blobs are in the repository
+                list.forEach((p, i) => {
+                    const v = diffs[i]!.map(c => ({ abs: path.join(worktree, c.path), from: c.from ?? null, to: c.to ?? null }));
+                    treeDiffs.set(k(p), v);
+                    got.set(k(p), v);
+                });
+            }
+            return pairs.map(p => got.get(k(p))!);
+        },
+        async treeAnchor(worktree, store, tree, abs) {
+            const o = owner(worktrees, abs);
+            if (o?.wt.path !== worktree) return undefined;
+            try {
+                const blob = await g.treeBlob(worktree, store, tree, o.rel);
+                if (blob === null) return { blob: null, text: null };
+                if (blob === undefined) return undefined;
+                await g.copyObjects(worktree, store, [blob]);
+                return { blob, text: UTF8.decode(await g.readBlob(worktree, blob)) };
+            } catch {
+                return undefined; // store gone, or not UTF-8
+            }
         },
     };
 }

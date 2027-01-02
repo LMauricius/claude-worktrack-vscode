@@ -1,11 +1,13 @@
 import { promises as fs } from "fs";
 import * as path from "path";
 import { agentDescription, backupPath, latestBackups, subagentTranscripts } from "../records/locate";
-import { byTime, readEdits, readNarrations, readUnknowns, scanTranscript, type Checkpoint, type Hunk, type RecordedEdit, type Tracked, type Transcript } from "../records/transcript";
+import { readSnapshots, type Snapshot } from "../records/snapshots";
+import { byTime, readEdits, readNarrations, readUnknowns, scanTranscript, type Checkpoint, type HookedCall, type Hunk, type RecordedEdit, type Tracked, type Transcript } from "../records/transcript";
 import type { BlobId } from "../types";
 import { Lru } from "../util/lru";
 import type { Blobs } from "./blobs";
 import { nameFor } from "./naming";
+import { promptSpan, readLog, type Log, type PromptSpan } from "./snapshots";
 
 /**
  * Rebuild each prompt's work as steps (design: Prompt steps from recorded edits).
@@ -177,7 +179,7 @@ async function tag(main: Transcript, src: Transcript, ranges: number[], floor: n
 }
 
 /** Candidate results of `src` (changes not recorded), tagged with their step keys like edits. They carry no file. */
-async function tagUnknowns(src: Transcript, ranges: number[], floor: number): Promise<Tagged[]> {
+async function tagUnknowns(src: Transcript, ranges: number[], floor: number): Promise<(Tagged & { background: boolean })[]> {
     return (await readUnknowns(src.file, ranges))
         .map(u => ({ ...u, file: "", end: u.offset, key: `${src.file}\0${lastStart(src.narrations, floor, u.offset)}`, source: src }));
 }
@@ -417,7 +419,7 @@ function boundary(r: Replay, base: Map<string, Tracked>): Map<string, Boundary> 
  * Texts of the steps not read yet (`firsts`: step key → its first edit). A narration that is empty or unreadable,
  * like the edits before a transcript's first narration, takes the subagent's task, else the prompt.
  */
-async function readTexts(r: Replay, firsts: Map<string, Tagged>): Promise<void> {
+async function readTexts(r: Replay, firsts: Map<string, { source: Transcript }>): Promise<void> {
     const todo = new Map<Transcript, { idx: number; key: string }[]>();
     for (const [key, e] of firsts) if (!r.texts.has(key)) push(todo, e.source, { idx: Number(key.split("\0")[1]), key });
     const promptText = r.main.prompts.get(r.cp.prompt) ?? "";
@@ -461,7 +463,8 @@ function segment(chain: Chain, end: Side | undefined, order: Map<string, number>
         const broken = chain.broken && chain.states.length - 1 < run.to;
         const fits = order.get(run.key)! > last;
         if (!broken && fits) {
-            out.changes.set(run.key, [s[run.from]!, run.key === current ? DISK : s[run.to]!]);
+            // Only the file's last run may end at the disk: a snapshot row can follow the current step.
+            out.changes.set(run.key, [s[run.from]!, run.key === current && k === runs.length - 1 ? DISK : s[run.to]!]);
             last = order.get(run.key)!;
             continue;
         }
@@ -482,29 +485,38 @@ function segment(chain: Chain, end: Side | undefined, order: Map<string, number>
     return out;
 }
 
+/** Note of a step that took the changes of the only command whose changes went unrecorded. */
+const CANDIDATE = "Holds changes that no record explains; this step ran the only command whose changes were not recorded.";
+
 /**
  * Steps of a replay, in fold order (first edit). `closing`: the next checkpoint, which adds Unrecorded changes.
  * `unknowns`: the prompt's results whose changes went unrecorded. When they all ran during one step (the single
  * candidate), that step takes the Unrecorded changes of each file that no later step owns, with a note.
  * Gaps (see deriveOrphans, Chain.early) open the prompt as a second Unrecorded changes step.
+ * `snap`: chains from snapshots (see snapChains), whose row keys become Unrecorded changes rows among the steps.
  */
-async function build(r: Replay, endOf: (abs: string) => Side | undefined, busy: boolean, closing: Checkpoint | undefined, unknowns: Tagged[] = []): Promise<PromptRec> {
-    const chains = [...r.chains.values()].filter((c): c is Chain => !!c);
+async function build(r: Replay, endOf: (abs: string) => Side | undefined, busy: boolean, closing: Checkpoint | undefined, unknowns: Tagged[] = [], snap?: SnapParts): Promise<PromptRec> {
+    const chains = [...[...r.chains.values()].filter((c): c is Chain => !!c), ...(snap?.chains ?? [])];
+    const rows = snap?.rows ?? new Map<string, SnapRow>();
     const candidate = closing && new Set(unknowns.map(u => u.key)).size === 1 ? [...unknowns].sort(byTime)[0] : undefined;
     // Fold order: steps by their first edit (or the candidate's first action), ties by transcript position.
     const metas = [...chains.flatMap(c => c.edits), ...(candidate ? [candidate] : [])].sort((a, b) => byTime(a, b) || a.offset - b.offset);
     const order = new Map<string, number>(), firsts = new Map<string, Tagged>();
     for (const m of metas) if (!order.has(m.key)) { order.set(m.key, order.size); firsts.set(m.key, m); }
-    await readTexts(r, firsts);
-    const current = busy ? [...order.keys()].pop() : undefined;
-    const name = (key: string) => nameFor(r.texts.get(key) ?? "", undefined, []);
+    // Texts of the steps, and of the steps that a shared row names.
+    const named = new Map<string, { source: Transcript }>([...firsts].filter(([k]) => !rows.has(k)));
+    for (const row of rows.values()) for (const c of row.steps) if (!named.has(c.key)) named.set(c.key, c);
+    await readTexts(r, named);
+    const current = busy ? [...order.keys()].filter(k => !rows.has(k)).pop() : undefined;
+    const name = (key: string) => (rows.has(key) ? "Unrecorded changes" : nameFor(r.texts.get(key) ?? "", undefined, []));
 
     const base = { session: r.main.session, prompt: r.cp.prompt, current: false, note: undefined };
     const steps = new Map<string, StepRec>(), notes = new Map<string, string[]>(), residue = new Map<string, [Side, Side]>();
     const stepOf = (key: string): StepRec => {
         let step = steps.get(key);
         const { call, time } = firsts.get(key)!;
-        if (!step) steps.set(key, step = { ...base, id: call, kind: "edits", time, since: time, text: r.texts.get(key) ?? "", files: new Map(), current: key === current });
+        const row = rows.has(key);
+        if (!step) steps.set(key, step = { ...base, id: call, kind: row ? "unrecorded" : "edits", time, since: time, text: row ? "" : r.texts.get(key) ?? "", files: new Map(), current: key === current });
         return step;
     };
     const lastOwner = new Map<string, number>(); // file → fold position of its last owning step
@@ -517,6 +529,8 @@ async function build(r: Replay, endOf: (abs: string) => Side | undefined, busy: 
         for (const [key, note] of seg.notes) notes.set(key, [...(notes.get(key) ?? []), note]);
         if (seg.residue) residue.set(chain.abs, seg.residue);
     }
+    for (const [key, row] of rows) if (steps.has(key)) push(notes, key, row.steps.length ? `${row.note} ${row.steps.map(c => name(c.key)).join("; ")}.` : row.note);
+    for (const [key, note] of snap?.notes ?? []) push(notes, key, note);
     // Single candidate: its step takes the residue of each file that no later step owns. Its own change of such a
     // file (it is then the last owner) is extended to the end; otherwise it gains the residue itself.
     if (candidate && residue.size) {
@@ -529,7 +543,7 @@ async function build(r: Replay, endOf: (abs: string) => Side | undefined, busy: 
             residue.delete(f);
             moved = true;
         }
-        if (moved) push(notes, candidate.key, "Holds changes that no record explains; this step ran the only command whose changes were not recorded.");
+        if (moved && !notes.get(candidate.key)?.includes(CANDIDATE)) push(notes, candidate.key, CANDIDATE);
     }
     const list = [...steps.entries()].sort((a, b) => order.get(a[0])! - order.get(b[0])!).map(([key, step]) => {
         const n = notes.get(key);
@@ -546,6 +560,151 @@ async function build(r: Replay, endOf: (abs: string) => Side | undefined, busy: 
         note: "Changes of this prompt that no step records: shell edits without a recorded diff, or Claude's edits that could not be undone from a later state.",
     });
     return { session: r.main.session, prompt: r.cp.prompt, time: r.cp.time, text: r.main.prompts.get(r.cp.prompt) ?? "", steps: list };
+}
+
+// --- Snapshots (design: Prompt steps from hook snapshots) ---
+
+/** A session's snapshot log. `key` changes whenever the log grows or is replaced; `gen` only when it is replaced. */
+interface SessionLog { worktree: string; store: string; holds(abs: string): boolean; snaps: Snapshot[]; gen: number; key: string }
+
+/** Log of each store, read from where the last read stopped (like scanTranscript). */
+const logs = new Lru<string, { next: number; gen: number; snaps: Snapshot[] }>(1_000);
+let generation = 0;
+
+/** The session's snapshot log, or undefined when it has none (no hooks, or its cwd lies in no worktree). */
+async function sessionLog(t: Transcript, blobs: Blobs): Promise<SessionLog | undefined> {
+    const at = blobs.snapshotted(t.cwd, t.session);
+    if (!at) return undefined;
+    let c = logs.get(at.store);
+    if (!c) logs.set(at.store, (c = { next: 0, gen: ++generation, snaps: [] }));
+    const read = await readSnapshots(at.store, c.next).catch(() => undefined);
+    if (!read) return undefined;
+    if (read.reset) { c.snaps = []; c.gen = ++generation; }
+    for (const x of read.snaps) c.snaps.push(x); // no spread: a first read may exceed the argument limit
+    c.next = read.next;
+    return c.snaps.length ? { ...at, snaps: c.snaps, gen: c.gen, key: `${c.gen}:${c.next}` } : undefined;
+}
+
+/** A hooked call with its step key, tagged like an edit (see tag). */
+interface TaggedCall extends HookedCall { key: string; source: Transcript }
+
+/**
+ * Hooked calls of a prompt: main ones by offset in (cp.offset, next.offset), subagent ones by time in
+ * [cp.time, next.time) among activeSubs. Each gets the step key of the last narration before it, as edits do.
+ */
+function promptCalls(t: Transcript, subs: Transcript[], cp: Checkpoint, next: Checkpoint | undefined): TaggedCall[] {
+    // Main calls are in offset order: binary search for the first one after the checkpoint.
+    const h = t.hooked;
+    let a = 0, b = h.length;
+    while (a < b) { const m = (a + b) >> 1; if (h[m]!.offset <= cp.offset) a = m + 1; else b = m; }
+    const out: TaggedCall[] = [];
+    for (let i = a; i < h.length && !(next && h[i]!.offset >= next.offset); i++)
+        out.push({ ...h[i]!, key: `${t.file}\0${lastStart(t.narrations, cp.offset, h[i]!.offset)}`, source: t });
+    for (const s of activeSubs(subs, cp.time, next?.time))
+        for (const c of s.hooked) if (c.time >= cp.time && !(next && c.time >= next.time)) out.push({ ...c, key: `${s.file}\0${lastStart(s.narrations, -1, c.offset)}`, source: s });
+    return out;
+}
+
+/** What a covered prompt takes from its session's log. */
+interface Cover { log: SessionLog; an: Log; span: PromptSpan; calls: TaggedCall[] }
+
+/**
+ * An Unrecorded changes row among the steps of a covered prompt. Its key never collides with a step key (which starts
+ * with a transcript path): `\0after\0<step key>` holds the foreign intervals after a step (`\0after\0` at the
+ * prompt's start), `\0multi\0<keys>` the intervals that calls of several steps share. `steps`: those steps, named in
+ * the note.
+ */
+interface SnapRow { note: string; steps: TaggedCall[] }
+
+/** Chains of a covered prompt's snapshotted files, with their rows, notes and closing states. */
+interface SnapParts { chains: Chain[]; rows: Map<string, SnapRow>; notes: Map<string, string>; ends: Map<string, Side> }
+
+const FOREIGN = "Changes made between Claude's tool calls: by hand, by a command running in the background, or by another session.";
+const SHARED = "Changes made while calls of several steps ran at the same time:";
+const isAfter = (key: string) => key.startsWith("\0after\0");
+
+/**
+ * Chains of a covered prompt for the files of the snapshotted worktree, built from intervals instead of a replay.
+ * Each changing interval is one pseudo edit of every file it changes; the runs then go through segment as edits do.
+ * `background`: the prompt's background commands, whose single candidate takes foreign intervals. undefined when
+ * git fails (the store vanished): the prompt then keeps the replay.
+ */
+async function snapChains(c: Cover, background: Tagged[], main: Transcript, cp: Checkpoint, blobs: Blobs): Promise<SnapParts | undefined> {
+    const { span } = c, spans = c.an.spans;
+    const byCall = new Map(c.calls.map(x => [x.call, x]));
+    const rows = new Map<string, SnapRow>();
+
+    // 1. Owner of each changing interval, in log order. Times never decrease, so that fold order is log order. A
+    //    foreign interval follows the owner of the last changing interval before it and takes its time.
+    const owned: Omit<Tagged, "file">[] = [];
+    let after: string | undefined, afterCall = "start", time = cp.time;
+    for (let k = span.first; k < span.last; k++) {
+        const iv = spans[k]!;
+        if (iv.before === iv.after) continue;
+        const open = iv.calls.map(x => byCall.get(x)!).sort(byTime); // all of this prompt (promptSpan checked), earliest first
+        const keys = [...new Set(open.map(x => x.key))].sort();
+        if (open.length && open[0]!.time > time) time = open[0]!.time;
+        let key: string, call: string, source = main;
+        if (keys.length === 1) ({ key, call, source } = open[0]!);
+        else if (keys.length) {
+            key = `\0multi\0${keys.join("\0\0")}`;
+            call = `${cp.prompt}:multi:${open[0]!.call}`;
+            rows.set(key, { note: SHARED, steps: keys.map(x => open.find(o => o.key === x)!) });
+        } else {
+            key = `\0after\0${after ?? ""}`;
+            call = `${cp.prompt}:after:${afterCall}`;
+            rows.set(key, { note: FOREIGN, steps: [] });
+        }
+        if (keys.length) { after = key; afterCall = open[open.length - 1]!.call; }
+        owned.push({ key, call, time, source, offset: k, end: k });
+    }
+
+    // 2. Changed files of each changing interval, and of the closing one; their blobs are in the repository after it.
+    const close = span.closing && spans[span.last]!.before !== spans[span.last]!.after ? spans[span.last]! : undefined;
+    const pairs = owned.map(o => [spans[o.offset]!.before, spans[o.offset]!.after] as [string, string]);
+    if (close) pairs.push([close.before, close.after]);
+    let diffs: { abs: string; from: BlobId | null; to: BlobId | null }[][];
+    try { diffs = await blobs.treeChanges(c.log.worktree, c.log.store, pairs); } catch { return undefined; }
+
+    // 3. One chain per changed file: its states are the interval sides. Nothing is replayed, so no text is kept.
+    const files = new Map<string, Chain>();
+    const chainOf = (abs: string, from: BlobId | null): Chain => {
+        let ch = files.get(abs);
+        if (!ch) files.set(abs, ch = { abs, start: { derived: true, time: cp.time }, states: [from], edits: [], broken: false, text: undefined, undone: 0, early: [], opens: false });
+        return ch;
+    };
+    owned.forEach((o, i) => {
+        for (const d of diffs[i]!) {
+            const ch = chainOf(d.abs, d.from);
+            ch.states.push(d.to);
+            ch.edits.push({ ...o, file: d.abs });
+        }
+    });
+
+    // 4. Single candidate: the one step that ran background commands takes, in each file, the foreign intervals after
+    //    its first background call that no other step's interval follows.
+    const notes = new Map<string, string>();
+    const cand = new Set(background.map(u => u.key)).size === 1 ? [...background].sort(byTime)[0] : undefined;
+    const from = cand ? Math.min(...background.map(u => c.an.lines.get(u.call)?.last ?? Infinity)) : Infinity;
+    if (cand && from < Infinity) for (const ch of files.values()) {
+        for (let j = ch.edits.length - 1; j >= 0; j--) {
+            const e = ch.edits[j]!;
+            if (e.key === cand.key) continue;
+            if (!isAfter(e.key)) break;
+            if (e.offset < from) continue;
+            ch.edits[j] = { ...e, key: cand.key, call: cand.call, source: cand.source };
+            notes.set(cand.key, CANDIDATE);
+        }
+    }
+
+    // 5. Closing: each file's state at the next prompt's first snapshot, the end side of its Unrecorded changes.
+    //    Without it, the caller closes the prompt against the next checkpoint, as in the replay.
+    const ends = new Map<string, Side>();
+    if (span.closing) {
+        for (const ch of files.values()) ends.set(ch.abs, sideOf(ch.states[ch.states.length - 1]!));
+        for (const d of close ? diffs[owned.length]! : []) { chainOf(d.abs, d.from); ends.set(d.abs, sideOf(d.to)); }
+    }
+    return { chains: [...files.values()], rows, notes, ends };
 }
 
 // --- Closed prompts ---
@@ -577,26 +736,35 @@ async function withUnlisted(t: Transcript, cp: Checkpoint, next: Checkpoint, cre
 /**
  * A prompt followed by another checkpoint: immutable, since later subagent edits belong to later prompts.
  * Files without a recorded start are derived from `anchorOf` (their state at the next checkpoint). Returns the
- * prompt's boundary too.
+ * prompt's boundary too. `cover`: the prompt is covered by snapshots. The files of the snapshotted worktree then take
+ * their chains from the snapshots, and `tree` (its first snapshot) is their boundary instead.
  */
-async function closedPrompt(t: Transcript, subs: Transcript[], cp: Checkpoint, next: Checkpoint, blobs: Blobs, anchorOf: (abs: string, end: number) => Promise<Anchor | undefined>): Promise<{ rec: PromptRec; bounds: Map<string, Boundary> }> {
+async function closedPrompt(t: Transcript, subs: Transcript[], cp: Checkpoint, next: Checkpoint, blobs: Blobs, anchorOf: (abs: string, end: number) => Promise<Anchor | undefined>, cover: Cover | undefined): Promise<{ rec: PromptRec; bounds: Map<string, Boundary>; tree: string | undefined }> {
     const active = activeSubs(subs, cp.time, next.time);
     const inPrompt = (e: Tagged) => e.time >= cp.time && e.time < next.time;
-    const edits = [
-        ...await tag(t, t, rangesIn(t.edits, 0, cp.offset, next.offset), cp.offset),
-        ...(await Promise.all(active.map(s => tag(t, s, s.edits, -1)))).flat().filter(inPrompt),
-    ];
-    const unknowns = [
+    const results = [
         ...await tagUnknowns(t, rangesIn(t.unknowns, 0, cp.offset, next.offset), cp.offset),
         ...(await Promise.all(active.map(s => tagUnknowns(s, s.unknowns, -1)))).flat().filter(inPrompt),
     ];
+    // Covered: only background commands still leave unrecorded changes, and the recorded payloads of the
+    // snapshotted files are left out.
+    const snap = cover && (await snapChains(cover, results.filter(u => u.background), t, cp, blobs));
+    const held = (f: string) => !!snap && cover!.log.holds(f);
+    const unknowns = snap ? results.filter(u => u.background) : results;
+    const edits = [
+        ...await tag(t, t, rangesIn(t.edits, 0, cp.offset, next.offset), cp.offset),
+        ...(await Promise.all(active.map(s => tag(t, s, s.edits, -1)))).flat().filter(inPrompt),
+    ].filter(e => !held(e.file));
     const starts = await withUnlisted(t, cp, next, new Set(edits.filter(e => e.created).map(e => e.file)));
-    // Files known at both ends; hashing both backups in one call also caches the start for startChain.
+    // Files known at both ends; hashing both backups in one call also caches the start for startChain. A snapshotted
+    // file needs the next checkpoint only when the snapshots do not close the prompt.
     const edited = new Set(edits.map(e => e.file));
+    const snapped = new Set(snap?.chains.map(c => c.abs));
     const ends = new Map<string, Side>();
     await Promise.all([...starts].map(async ([f, s]) => {
         const n = next.files.get(f);
-        if (!n || !blobs.owns(f) || (s.backup === n.backup && !edited.has(f))) return;
+        if (held(f) && (cover!.span.closing || !snapped.has(f))) return;
+        if (!n || !blobs.owns(f) || (s.backup === n.backup && !edited.has(f) && !snapped.has(f))) return;
         const want = [s.backup, n.backup].filter((b): b is string => b !== null);
         const ids = await blobs.backups(f, want);
         if (ids.every(Boolean)) ends.set(f, n.backup === null ? null : { blob: ids[want.length - 1]! });
@@ -609,8 +777,10 @@ async function closedPrompt(t: Transcript, subs: Transcript[], cp: Checkpoint, n
     await deriveOrphans(r, orphans, f => anchorOf(f, Date.parse(next.time)), blobs);
     for (const f of orphans.keys()) { const c = r.chains.get(f); if (c) ends.set(f, sideOf(c.states[c.states.length - 1]!)); }
     // Files without recorded edits: their whole change is unrecorded.
-    await Promise.all([...ends.keys()].filter(f => !r.chains.has(f)).map(async f => r.chains.set(f, (await startChain(f, starts.get(f)!, [], blobs))?.chain ?? null)));
-    return { rec: await build(r, f => ends.get(f), false, next, unknowns), bounds: boundary(r, starts) };
+    await Promise.all([...ends.keys()].filter(f => !r.chains.has(f) && !held(f)).map(async f => r.chains.set(f, (await startChain(f, starts.get(f)!, [], blobs))?.chain ?? null)));
+    const endOf = (f: string) => (held(f) && cover!.span.closing ? snap!.ends.get(f) : ends.get(f));
+    const rec = await build(r, endOf, false, next, unknowns, snap);
+    return { rec, bounds: boundary(r, starts), tree: snap && cover!.log.snaps[cover!.span.first]!.tree };
 }
 
 // --- The last prompt ---
@@ -624,8 +794,12 @@ const live = new Lru<string, Replay>(500);
  * file Claude created; other files are derived once from the disk, when they first appear. Busy: the newest step is
  * Current and ends at the disk. Idle: steps end at their last edits. Returns the prompt's boundary too.
  */
-async function lastPrompt(t: Transcript, subs: Transcript[], cp: Checkpoint, busy: boolean, blobs: Blobs): Promise<{ rec: PromptRec; bounds: Map<string, Boundary> }> {
-    const key = `${cp.offset}\0${blobs.key}`;
+async function lastPrompt(t: Transcript, subs: Transcript[], cp: Checkpoint, busy: boolean, blobs: Blobs, cover: Cover | undefined): Promise<{ rec: PromptRec; bounds: Map<string, Boundary>; tree: string | undefined }> {
+    // Covered (see closedPrompt): the replay leaves the snapshotted files out, so it restarts when coverage changes.
+    // No candidate: like the replay, a live prompt has no closing Unrecorded changes to give it.
+    const snap = cover && (await snapChains(cover, [], t, cp, blobs));
+    const held = (f: string) => !!snap && cover!.log.holds(f);
+    const key = `${cp.offset}\0${blobs.key}\0${snap ? "s" : "r"}`;
     let r = live.get(t.file);
     if (!r || r.key !== key || (r.read.get(t.file) ?? 0) > t.edits.length) live.set(t.file, r = newReplay(key, t, cp));
     r.cp = cp; // later checkpoint lines of the same prompt add files
@@ -634,7 +808,7 @@ async function lastPrompt(t: Transcript, subs: Transcript[], cp: Checkpoint, bus
         ...await tag(t, t, rangesIn(t.edits, from(t), cp.offset, Infinity), cp.offset),
         ...(await Promise.all(activeSubs(subs, cp.time, undefined).map(s => tag(t, s, rangesIn(s.edits, from(s), -1, Infinity), -1))))
             .flat().filter(e => e.time >= cp.time),
-    ];
+    ].filter(e => !held(e.file));
     for (const s of [t, ...subs]) r.read.set(s.file, s.edits.length);
     const resolve = async (first: Map<string, Tagged>) => {
         const out = new Map<string, Tracked>();
@@ -649,61 +823,80 @@ async function lastPrompt(t: Transcript, subs: Transcript[], cp: Checkpoint, bus
     const orphans = new Map<string, Tagged[]>();
     await feed(r, edits, resolve, blobs, orphans);
     await deriveOrphans(r, orphans, f => readAnchor(f, f, blobs, t.mtime), blobs);
-    const rec = await build(r, () => (busy ? DISK : undefined), busy, undefined);
+    const rec = await build(r, () => (busy ? DISK : undefined), busy, undefined, [], snap);
     const bounds = boundary(r, cp.files);
     // Idle: drop every text; the boundary keeps its own references for this rebuild only.
     if (!busy) {
         for (const c of r.chains.values()) if (c) c.text = undefined;
         for (const f of r.derived.keys()) r.derived.set(f, undefined);
     }
-    return { rec, bounds };
+    return { rec, bounds, tree: snap && cover!.log.snaps[cover!.span.first]!.tree };
 }
 
 // --- Sessions ---
 
 /**
  * Closed prompts, keyed by their bounds, with the part of their boundary that their checkpoint does not list (derived
- * starts stored as unknown: their texts are not kept). Per-session results while the transcripts and the busy state
- * are unchanged.
+ * starts stored as unknown: their texts are not kept) and their first snapshot tree when covered. Per-session results
+ * while the transcripts, the snapshot log and the busy state are unchanged.
  */
-const closed = new Lru<string, { rec: PromptRec; extra: Map<string, Tracked | undefined> }>(5_000);
+const closed = new Lru<string, { rec: PromptRec; extra: Map<string, Tracked | undefined>; tree: string | undefined }>(5_000);
 const sessions = new Lru<string, { key: string; prompts: PromptRec[]; transcript: Transcript }>(1_000);
 
 export async function rebuildSession(file: string, busy: boolean, blobs: Blobs): Promise<{ prompts: PromptRec[]; transcript: Transcript }> {
     const t = await scanTranscript(file);
     const subs = await Promise.all((await subagentTranscripts(file)).map(scanTranscript));
-    const key = [busy, t.offset, ...subs.map(s => s.offset), blobs.key].join(":");
+    const log = await sessionLog(t, blobs);
+    const key = [busy, t.offset, ...subs.map(s => s.offset), blobs.key, log?.key ?? ""].join(":");
     const hit = sessions.get(file);
     if (hit?.key === key) return hit;
 
-    // Newest prompt first: each prompt's boundary is the anchor of the prompt before it. A file that no later prompt
-    // knows is anchored at the disk. Anchors resolve lazily, so only derived files read anything.
+    // Snapshots: the calls of a busy session's live prompt may still be running.
     const cps = [...t.checkpoints].sort(byTime);
+    const callsOf = (k: number) => (log ? promptCalls(t, subs, cps[k]!, cps[k + 1]) : []);
+    const lastCalls = cps.length ? callsOf(cps.length - 1) : [];
+    const an = log && readLog(log.snaps, new Set(busy ? lastCalls.map(c => c.call) : []));
+
+    // Newest prompt first: each prompt's boundary is the anchor of the prompt before it. A file that no later prompt
+    // knows is anchored at the first snapshot tree of the newest covered prompt so far (a snapshotted file), else at
+    // the disk. Anchors resolve lazily, so only derived files read anything.
     const prompts: PromptRec[] = [];
     const anchors = new Map<string, Boundary>();
+    let tree: string | undefined;
     const anchorOf = async (f: string, end: number): Promise<Anchor | undefined> => {
-        if (!anchors.has(f)) return readAnchor(f, f, blobs, end);
+        if (!anchors.has(f)) return tree && log!.holds(f) ? blobs.treeAnchor(log!.worktree, log!.store, tree, f) : readAnchor(f, f, blobs, end);
         const a = anchors.get(f);
         return !a || "blob" in a ? a : a.backup === null ? { blob: null, text: null } : readAnchor(f, a.backup, blobs, end);
     };
+    let later: Set<string> | undefined; // hooked calls of the prompt after this one
     for (let k = cps.length - 1; k >= 0; k--) {
         const cp = cps[k]!, next = cps[k + 1];
-        let rec: PromptRec, bounds: Map<string, Boundary>;
+        const calls = next ? callsOf(k) : lastCalls, ids = new Set(calls.map(c => c.call));
+        const span = an && calls.length ? promptSpan(an, ids, later, !next && busy) : undefined;
+        const cover = span && { log: log!, an: an!, span, calls };
+        later = ids;
+        let rec: PromptRec, bounds: Map<string, Boundary>, first: string | undefined;
         if (next) {
-            // File counts: later checkpoint lines of a prompt add files.
-            const ck = [file, cp.offset, next.offset, cp.files.size, next.files.size, blobs.key].join("\0");
+            // File counts: later checkpoint lines of a prompt add files. A span is fixed once the log has the next
+            // prompt's lines, unless the log is replaced.
+            const ck = [file, cp.offset, next.offset, cp.files.size, next.files.size, blobs.key, span ? [log!.gen, span.first, span.last, span.closing].join(":") : ""].join("\0");
             const hit = closed.get(ck);
             if (hit) {
-                rec = hit.rec;
+                ({ rec, tree: first } = hit);
                 bounds = new Map<string, Boundary>([...cp.files, ...hit.extra]);
             } else {
-                ({ rec, bounds } = await closedPrompt(t, subs, cp, next, blobs, anchorOf));
+                ({ rec, bounds, tree: first } = await closedPrompt(t, subs, cp, next, blobs, anchorOf, cover));
                 const extra = new Map<string, Tracked | undefined>();
                 for (const [f, b] of bounds) if (b !== cp.files.get(f)) extra.set(f, b && "blob" in b ? undefined : b);
-                closed.set(ck, { rec, extra });
+                closed.set(ck, { rec, extra, tree: first });
             }
-        } else ({ rec, bounds } = await lastPrompt(t, subs, cp, busy, blobs));
-        for (const [f, b] of bounds) anchors.set(f, b);
+        } else ({ rec, bounds, tree: first } = await lastPrompt(t, subs, cp, busy, blobs, cover));
+        // A covered prompt's first snapshot replaces what later prompts knew of the snapshotted files.
+        if (first) {
+            for (const f of anchors.keys()) if (log!.holds(f)) anchors.delete(f);
+            tree = first;
+        }
+        for (const [f, b] of bounds) if (!first || !log!.holds(f)) anchors.set(f, b);
         // Prompts without steps stay: a follow-up such as "yes, do it" takes its name from the prompt before it.
         prompts.push(rec);
     }

@@ -40,9 +40,9 @@ Git ignores unknown directories inside the git directory. The store creates no r
 | Input | `session_id` and `tool_use_id` are taken from the hook's JSON input with `sed`. Quotes inside JSON strings are escaped, so the patterns only match the structure. Both values are checked against strict patterns before they become part of a path. |
 | Interval | The span between two consecutive snapshots of a session. Its owner is the set of calls open during it. A call is open from its `pre` line to its `post` line. A call without a `post` line (denied, blocked or interrupted) is open only during the interval right after its `pre` line. |
 | Owner | No open call: foreign work (by hand, a background command, another session). One open call: that call. Several calls of one step: that step. Several calls of different steps: an Unrecorded changes row whose note names those steps. |
-| Coverage | A prompt is built from snapshots when every hooked call of the prompt (main and subagent transcripts) has a `pre` line, and every call without a `post` line left its interval unchanged. Otherwise the prompt keeps the replay of recorded edits. Main calls belong to a prompt by their offset, subagent calls by their time, like recorded edits. In the live prompt of a busy session, a call without a `post` line is still running: its interval ends at the disk, like the Current step. |
+| Coverage | A prompt is built from snapshots when every hooked call of the prompt (main and subagent transcripts) has a `pre` line, and every call without a `post` line left its interval unchanged. Otherwise the prompt keeps the replay of recorded edits. Main calls belong to a prompt by their offset, subagent calls by their time, like recorded edits. In the live prompt of a busy session, a call without a `post` line may still be running, so it stays open to the end of the log; a call without any log line yet is skipped, since its hook may still be writing. |
 | Span of a prompt | The log lines of the prompt's own calls, from the first to the last. Intervals inside the span belong to the prompt. |
-| Precedence | In a covered prompt, snapshots replace every recorded payload: `bashEditDiff`, Edit hunks and Write contents. The payloads are not read. |
+| Precedence | In a covered prompt, snapshots replace every recorded payload: `bashEditDiff`, Edit hunks and Write contents. The payloads are not used. |
 | Foreign intervals | Inside a covered prompt, they form Unrecorded changes rows. A foreign interval comes after the step that owns the last changing interval before it. All foreign intervals after the same step form one row, placed right after that step; those before the first changing interval are placed at the prompt's start. |
 | Closing | The intervals from the prompt's last log line to the first log line of the next prompt form the row that closes the prompt, as before. They count only when that next line belongs to the next prompt; otherwise the next prompt has no snapshot, and the prompt is closed against the next checkpoint as in the replay. This keeps the work of an uncovered prompt out of the row that closes the covered one before it. |
 | Step times | A step's time is the time of its first call. Fold order must follow the log, so each row's time is raised to the time of the row before it where it would be earlier. A foreign row takes the time of the call that owns the last changing interval before it. |
@@ -131,14 +131,15 @@ export async function removeHooks(): Promise<void> {}
 /** One log line. */
 export interface Snapshot { at: "pre" | "post"; call: string; tree: string }
 
-/** The store of a session. */
-export function storeDir(common: string, session: string): string {}
+/** The store of a session; undefined for an id that is no session id. */
+export function storeDir(common: string, session: string): string | undefined {}
 
 /**
- * Log lines from byte `from` on, and where the next read starts. A last line without its newline is left for later,
- * since a hook may still be writing it. Lines that do not match the format are skipped.
+ * Log lines of a store from byte `from` on, and where the next read starts. A last line without its newline is left
+ * for later, since a hook may still be writing it. Lines that do not match the format are skipped. A log shorter than
+ * `from` was replaced: it is read again from the start, and `reset` says so.
  */
-export async function readSnapshots(common: string, session: string, from: number): Promise<{ snaps: Snapshot[]; next: number }> {}
+export async function readSnapshots(store: string, from: number): Promise<{ snaps: Snapshot[]; next: number; reset: boolean }> {}
 ```
 
 ### `records/transcript.ts`
@@ -165,21 +166,39 @@ The scan gains one branch: a tool_use block whose name matches the hook matcher 
 /** A span between two consecutive snapshots. calls: the calls open during it; unknown: a call without post changed something. */
 export interface Interval { before: string; after: string; calls: string[]; unknown: boolean }
 
-/** Intervals of a session's log, by the rules in Decisions. Pure. */
-export function intervals(snaps: Snapshot[]): Interval[] {}
+/** The intervals of a session's log and the log lines of each call. */
+export interface Log { snaps: Snapshot[]; spans: Interval[]; lines: Map<string, { pre: number | undefined; last: number }> }
+
+/** Analyze a log by the rules in Decisions. `running`: calls of a busy live prompt, which may still be running. Pure. */
+export function readLog(snaps: Snapshot[], running: Set<string>): Log {}
 
 /**
- * Changed files of each interval, by one `git diff-tree -r -z --stdin` over all of them, with the store as alternate.
- * Intervals with equal trees are skipped without git.
+ * The span of a prompt's calls and whether the interval after it closes the prompt; undefined when the prompt is not
+ * covered. `live`: calls without any log line yet are pending. Pure.
  */
-export async function changes(cwd: string, store: string, spans: Interval[]): Promise<Map<RepoPath, { span: number; from: BlobId | null; to: BlobId | null }[]>> {}
+export function promptSpan(log: Log, calls: Set<string>, next: Set<string> | undefined, live: boolean): { first: number; last: number; closing: boolean } | undefined {}
+```
+
+### `model/blobs.ts`
+
+`Blobs` gains three members, so that `rebuild.ts` stays free of git:
+
+```ts
+/** The worktree a session snapshots (the deepest one holding its cwd), its store, and whether that worktree stages a path. */
+snapshotted(cwd: string | undefined, session: string): { worktree: string; store: string; holds(abs: string): boolean } | undefined;
+
+/** Changed files of each tree pair, by one `git diff-tree -r -z --stdin`, with their blobs copied into the repository. */
+treeChanges(worktree: string, store: string, pairs: [string, string][]): Promise<{ abs: string; from: BlobId | null; to: BlobId | null }[][]>;
+
+/** A file's state in a snapshot tree, as an anchor for the prompts before. */
+treeAnchor(worktree: string, store: string, tree: string, abs: string): Promise<{ blob: BlobId | null; text: string | null } | undefined>;
 ```
 
 ### `model/rebuild.ts`
 
 `closedPrompt` and `lastPrompt` check the prompt's coverage first. A covered prompt skips the replay, the anchors and the derived starts for every file inside the snapshotted worktree. Each changed file gets runs straight from its intervals: an interval owned by a call belongs to that call's step, a foreign one to the Unrecorded changes row after the step before it. The runs enter the existing segmentation, so a step that owns runs on both sides of another owner is handled like two steps that edit one file in turn.
 
-The live prompt reads the log incrementally, like the transcript. An open call's change ends at the disk, so the Current step behaves as before.
+The log is read incrementally, like the transcript, and a change of the log refreshes the view. In a busy session, the Current step ends at the disk as before; a file that only a running call has changed appears once the call's `post` snapshot is taken. An Unrecorded changes row is never the Current step.
 
 ## Limits
 

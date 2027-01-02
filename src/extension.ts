@@ -20,10 +20,11 @@ import { WorkTree } from "./view/tree";
  */
 
 /**
- * Paths inside the git dir that matter: HEAD, each index, refs. Everything else there (objects, logs, locks) is noise,
- * including the loose objects this extension writes itself, which would otherwise trigger refresh after refresh.
+ * Paths inside the git dir that matter: HEAD, each index, refs, and the snapshot log of each session. Everything else
+ * there (objects, logs, locks) is noise, including the loose objects this extension writes itself, which would
+ * otherwise trigger refresh after refresh.
  */
-const GIT_STATE = /^(?:worktrees[\\/][^\\/]+[\\/])?(?:index|HEAD)$|^refs[\\/]|^packed-refs$/;
+const GIT_STATE = /^(?:worktrees[\\/][^\\/]+[\\/])?(?:index|HEAD)$|^refs[\\/]|^packed-refs$|^worktrack[\\/][^\\/]+[\\/]log$/;
 
 export function activate(ctx: vscode.ExtensionContext): void {
     const out = vscode.window.createOutputChannel("Claude Worktrack");
@@ -83,7 +84,7 @@ export function activate(ctx: vscode.ExtensionContext): void {
         const t = await target(me.path);
         const eols = new Map<string, Eol>([[me.path, t.eol]]);
         const eol = (wt: string): Eol => { let e = eols.get(wt); if (!e) eols.set(wt, (e = eolRules(wt))); return e; };
-        const blobs = blobStore(worktrees, eol);
+        const blobs = blobStore(worktrees, common, eol);
         const sessions = (await Promise.all(files.map(f => rebuildSession(f, busy.has(path.basename(f, ".jsonl")), blobs))))
             .filter(s => inside(s.transcript.cwd) && s.prompts.some(p => p.steps.length)) // the lossy dir name only nominated it
             .map(s => s.prompts)

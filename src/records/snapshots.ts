@@ -27,17 +27,16 @@ export function storeDir(common: string, session: string): string | undefined {
 }
 
 /**
- * Log lines from byte `from` on, and where the next read starts. A last line without its newline is left for later,
+ * Log lines of a store (see storeDir) from byte `from` on, and where the next read starts. A last line without its newline is left for later,
  * since a hook may still be writing it. A log shorter than `from` was replaced: it is read again from the start, and
  * `reset` says so. A missing log reads as empty.
  */
-export async function readSnapshots(common: string, session: string, from: number): Promise<{ snaps: Snapshot[]; next: number; reset: boolean }> {
-    const dir = storeDir(common, session);
-    const file = dir && path.join(dir, "log");
-    const size = file ? (await fs.stat(file).catch(() => undefined))?.size ?? 0 : 0;
+export async function readSnapshots(store: string, from: number): Promise<{ snaps: Snapshot[]; next: number; reset: boolean }> {
+    const file = path.join(store, "log");
+    const size = (await fs.stat(file).catch(() => undefined))?.size ?? 0;
     const reset = size < from;
     const start = reset ? 0 : from;
-    if (!file || size === start) return { snaps: [], next: start, reset };
+    if (size === start) return { snaps: [], next: start, reset };
     const buf = Buffer.allocUnsafe(size - start);
     const h = await fs.open(file, "r");
     try {

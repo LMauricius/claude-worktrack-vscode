@@ -6,7 +6,7 @@ import { native } from "../util/paths";
 /**
  * Thin wrapper over git plumbing. The only module that spawns git.
  * Rule: nothing here writes the working tree, creates commits, branches, stashes or refs.
- * Writes: loose blobs (`hash-object -w`, `merge-file --object-id`) and `writeIndex`.
+ * Writes: loose blobs (`hash-object -w`, `merge-file --object-id`, `unpack-objects` of snapshot blobs) and `writeIndex`.
  */
 
 // --- Process runner ---
@@ -15,11 +15,11 @@ import { native } from "../util/paths";
  * Every call runs with:
  * - GIT_LITERAL_PATHSPECS: paths are never globs (a file named `*.ts` must not match all files);
  * - GIT_OPTIONAL_LOCKS=0: read commands never refresh and rewrite the index behind the user's back;
- * - no inherited GIT_DIR, GIT_WORK_TREE or GIT_INDEX_FILE: they would point every call (and the index write)
- *   at another repository or index than the worktree given as cwd.
+ * - no inherited GIT_DIR, GIT_WORK_TREE, GIT_INDEX_FILE or object directories: they would point every call (and
+ *   the index write) at another repository, index or object database than the worktree given as cwd.
  */
 const ENV: NodeJS.ProcessEnv = { ...process.env, GIT_LITERAL_PATHSPECS: "1", GIT_OPTIONAL_LOCKS: "0", LC_ALL: "C" };
-for (const k of ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"]) delete ENV[k];
+for (const k of ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES"]) delete ENV[k];
 
 /** Failed git call. The message is for logs; commands show their own plain-words refusal instead. */
 export class GitError extends Error {}
@@ -330,6 +330,72 @@ export async function mergeBlobs(cwd: string, ours: BlobId, base: BlobId, theirs
 /** Blob bytes. The id is validated by the caller. */
 export async function readBlob(cwd: string, blob: BlobId): Promise<Buffer> {
     return (await git(cwd, ["cat-file", "blob", blob])).out;
+}
+
+// --- Snapshot stores (design: Prompt steps from hook snapshots) ---
+
+/**
+ * Env that reads a snapshot store's objects next to the repository's: the store as an alternate. Used for reads only;
+ * a write with it would find store objects in the alternate and skip them.
+ */
+const storeEnv = (store: string): NodeJS.ProcessEnv => ({ GIT_ALTERNATE_OBJECT_DIRECTORIES: `${store}/objects` });
+
+/** One changed path between two trees. Gitlinks and symbolic links count as absent, like everywhere else. */
+export interface TreeChange { path: RepoPath; from: BlobId | undefined; to: BlobId | undefined }
+
+/** Blob id of a raw record side, or undefined for an absent side, a gitlink or a symbolic link. */
+const blobSide = (mode: string, id: string): BlobId | undefined => (ZERO.test(id) || mode === "160000" || mode === "120000" ? undefined : id);
+
+/**
+ * Changed paths of each tree pair, in input order, by one `diff-tree -r -z --no-renames --stdin` over all pairs. Git
+ * prints each input line as a header ("t1 t2\n", a newline even with -z, also for pairs without changes), then the
+ * pair's raw records (":m1 m2 a b S\0path\0"). Headers and records are told apart by the record's leading colon.
+ */
+export async function diffTrees(cwd: string, store: string, pairs: [string, string][]): Promise<TreeChange[][]> {
+    if (!pairs.length) return [];
+    const input = pairs.map(([a, b]) => `${a} ${b}\n`).join("");
+    const s = (await git(cwd, ["diff-tree", "-r", "-z", "--no-renames", "--stdin"], { input, env: storeEnv(store) })).out.toString();
+    const out: TreeChange[][] = [];
+    for (let i = 0; i < s.length;) {
+        if (s[i] !== ":") {
+            out.push([]);
+            i = s.indexOf("\n", i) + 1 || s.length;
+            continue;
+        }
+        const meta = s.indexOf("\0", i), end = s.indexOf("\0", meta + 1);
+        if (meta < 0 || end < 0 || !out.length) throw new GitError("git diff-tree: malformed output");
+        const [m1, m2, a, b] = s.slice(i + 1, meta).split(" ");
+        const from = blobSide(m1!, a!), to = blobSide(m2!, b!);
+        if (from !== to) out[out.length - 1]!.push({ path: s.slice(meta + 1, end), from, to });
+        i = end + 1;
+    }
+    if (out.length !== pairs.length) throw new GitError("git diff-tree: missing pairs");
+    return out;
+}
+
+/**
+ * Copy objects from a store into the repository: `cat-file --batch-check` finds those the repository lacks, then
+ * `pack-objects --stdout` with the store as alternate, piped into `unpack-objects` without it. At most three processes
+ * for any number of ids. The pack is held in memory; it only holds blobs the repository lacks.
+ * Why: a staged blob must never live only in the store, which is deleted with its session.
+ */
+export async function copyObjects(cwd: string, store: string, ids: BlobId[]): Promise<void> {
+    if (!ids.length) return;
+    const check = await git(cwd, ["cat-file", "--batch-check"], { input: ids.join("\n") + "\n" });
+    const missing = check.out.toString().split("\n").filter(l => l.endsWith(" missing")).map(l => l.slice(0, -8));
+    if (!missing.length) return;
+    const pack = await git(cwd, ["pack-objects", "-q", "--stdout"], { input: missing.join("\n") + "\n", env: storeEnv(store) });
+    await git(cwd, ["unpack-objects", "-q"], { input: pack.out });
+}
+
+/**
+ * Blob id of `path` in a store's tree (`ls-tree`, run from the worktree's top). null: the tree lacks it. undefined:
+ * it is no regular file there (a directory, a gitlink or a symbolic link).
+ */
+export async function treeBlob(cwd: string, store: string, tree: string, path: RepoPath): Promise<BlobId | null | undefined> {
+    const f = fields((await git(cwd, ["ls-tree", "-z", tree, "--", path], { env: storeEnv(store) })).out);
+    const m = f.length === 1 ? /^(\d+) blob ([0-9a-f]+)\t/.exec(f[0]!) : null;
+    return !f.length ? null : m && m[1] !== "120000" ? m[2]! : undefined;
 }
 
 // --- The only index write ---
