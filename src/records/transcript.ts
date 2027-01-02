@@ -52,6 +52,10 @@ export interface Transcript {
      * line gives the call's step key, its time places a subagent's call in its prompt.
      */
     hooked: HookedCall[];
+    /** Newest title set by /rename. /resume shows it before `aiTitle`. */
+    customTitle: string | undefined;
+    /** Newest title Claude Code generated for the session. */
+    aiTitle: string | undefined;
     /** Time of the first user line: a subagent's edits cannot be older. */
     started: string | undefined;
     /** Bytes consumed; the scan resumes here. */
@@ -72,6 +76,9 @@ const UNAVAILABLE = Buffer.from('"unavailable":true');
 // A background command changes files after its result is written: its changes are never recorded.
 const BACKGROUND = Buffer.from('"backgroundTaskId":"');
 const USER = Buffer.from('"type":"user"');
+// Title lines start with their type; a prefix test never matches a prompt that quotes one (quotes are escaped there).
+const CUSTOM_TITLE = Buffer.from('{"type":"custom-title"');
+const AI_TITLE = Buffer.from('{"type":"ai-title"');
 // Both must match: request blobs (`"type":"api-request-blob"`) repeat the text blocks of assistant messages.
 const TEXT_BLOCK = Buffer.from('"role":"assistant","content":[{"type":"text"');
 const ASSISTANT = Buffer.from('"type":"assistant","uuid"');
@@ -90,7 +97,7 @@ export async function scanTranscript(file: string): Promise<Transcript> {
     const session = path.basename(file, ".jsonl");
     let t = scans.get(file);
     const { size, mtimeMs } = await fs.stat(file);
-    if (!t || size < t.offset) t = { file, session, cwd: undefined, checkpoints: [], prompts: new Map(), edits: [], unknowns: [], narrations: [], hooked: [], started: undefined, offset: 0, mtime: 0 };
+    if (!t || size < t.offset) t = { file, session, cwd: undefined, checkpoints: [], prompts: new Map(), edits: [], unknowns: [], narrations: [], hooked: [], customTitle: undefined, aiTitle: undefined, started: undefined, offset: 0, mtime: 0 };
     t.mtime = mtimeMs;
     if (size > t.offset) {
         const h = await fs.open(file, "r");
@@ -119,7 +126,9 @@ function scanLines(t: Transcript, buf: Buffer, base: number): number {
     let start = 0;
     for (let nl = buf.indexOf(10); nl >= 0; start = nl + 1, nl = buf.indexOf(10, start)) {
         const line = buf.subarray(start, nl); // a view: no copy until a line is decoded
-        if (line.includes(RESULT)) {
+        if (startsWith(line, CUSTOM_TITLE) || startsWith(line, AI_TITLE)) {
+            title(t, line);
+        } else if (line.includes(RESULT)) {
             const bash = line.includes(BASH_DIFF);
             if (bash || line.includes(PATCH)) t.edits.push(base + start, base + nl);
             if (line.includes(BACKGROUND) || (bash && line.includes(UNAVAILABLE))) t.unknowns.push(base + start, base + nl);
@@ -134,6 +143,17 @@ function scanLines(t: Transcript, buf: Buffer, base: number): number {
         }
     }
     return start;
+}
+
+/** Why: `Buffer.includes` would scan the whole line, while title lines are recognized by their first bytes. */
+const startsWith = (line: Buffer, prefix: Buffer): boolean => line.length >= prefix.length && line.compare(prefix, 0, prefix.length, 0, prefix.length) === 0;
+
+/** Title line: written again on each change, so the newest one counts. Whitespace is collapsed (one-line names). */
+function title(t: Transcript, line: Buffer): void {
+    const d = parse(line);
+    const clean = (v: unknown) => (typeof v === "string" ? v.replace(/\s+/g, " ").trim() || undefined : undefined);
+    t.customTitle = clean(d?.customTitle) ?? t.customTitle;
+    t.aiTitle = clean(d?.aiTitle) ?? t.aiTitle;
 }
 
 function parse(line: Buffer): any {

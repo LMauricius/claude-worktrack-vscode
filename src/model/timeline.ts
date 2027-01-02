@@ -25,7 +25,8 @@ export interface Inputs {
     main: Map<string, string | undefined>;
     hideCherryPicked: boolean;
     /** Prompts of every session, each list in time order. */
-    sessions: PromptRec[][];
+    /** Per session: its name as /resume shows it (undefined: none yet), and its prompts. */
+    sessions: { title: string | undefined; prompts: PromptRec[] }[];
     isClosed(id: string): boolean;
     showClosed: boolean;
     /** Hash mode rules of a worktree for this refresh (see g.EolMode). */
@@ -99,7 +100,7 @@ interface Change {
 /** Map every recorded side to its worktree. A disk side that no longer exists is a deletion. */
 async function changesOf(inp: Inputs): Promise<Change[]> {
     const changes: Change[] = [];
-    for (const prompts of inp.sessions) for (const prompt of prompts) for (const step of prompt.steps) for (const [abs, [b, a]] of step.files) {
+    for (const { prompts } of inp.sessions) for (const prompt of prompts) for (const step of prompt.steps) for (const [abs, [b, a]] of step.files) {
         const o = owner(inp.layout.worktrees, abs);
         if (!o || (b && "disk" in b)) continue; // a before side is always recorded
         const onDisk = !!a && "disk" in a && (await statKey(abs)) !== undefined;
@@ -265,17 +266,18 @@ const linked = (wt: Worktree) => ({ suffix: ` · ${path.basename(wt.path)}`, des
 
 /**
  * Hide closed leaves (unless shown) and empty groups. A session or prompt with one row is replaced by it, its name in
- * front (compact folders); a name that the child already starts with is not repeated.
+ * front (compact folders); a name that the child already starts with, or that `above` (the row the group sits in)
+ * already shows, is not repeated. Why `above`: a session takes its first prompt's name.
  */
-function prune(inp: Inputs, rows: Row[]): Row[] {
+function prune(inp: Inputs, rows: Row[], above?: string): Row[] {
     const out: Row[] = [];
     for (const r of rows) {
         if (r.kind === "session" || r.kind === "prompt") {
-            r.children = prune(inp, r.children);
+            r.children = prune(inp, r.children, r.name);
             if (!r.children.length) continue;
             if (r.children.length === 1) {
                 const only = r.children[0]!;
-                if (only.name !== r.name && !only.name.startsWith(`${r.name} › `)) only.name = `${r.name} › ${only.name}`;
+                if (only.name !== r.name && r.name !== above && !only.name.startsWith(`${r.name} › `)) only.name = `${r.name} › ${only.name}`;
                 out.push(only);
                 continue;
             }
@@ -335,13 +337,16 @@ function stepRow(wt: Worktree | undefined, step: StepRec, mine: Change[]): Row {
     }));
 }
 
-/** Session groups, ordered by each session's first prompt; each holds prompt groups of steps, split into lanes. */
+/**
+ * Session groups, ordered by each session's first prompt; each holds prompt groups of steps, split into lanes. A
+ * session is named as /resume names it, else after its first prompt with work.
+ */
 function sessionRows(inp: Inputs, changes: Change[]): Row[] {
     const byStep = new Map<StepRec, Change[]>();
     for (const c of changes) push(byStep, c.step, c);
     const rank = new Map(inp.layout.worktrees.map((w, i) => [w, i]));
     const rows: Row[] = [];
-    for (const prompts of inp.sessions) {
+    for (const { title, prompts } of inp.sessions) {
         let previous: string | undefined, session: Row | undefined;
         for (const prompt of prompts) {
             const mine = prompt.steps.flatMap(s => byStep.get(s) ?? []);
@@ -349,7 +354,7 @@ function sessionRows(inp: Inputs, changes: Change[]): Row[] {
             previous = name;
             if (!mine.length) continue;
             // Ordered by the session's first prompt, which no pick or commit changes.
-            session ??= row("session", `s:${prompt.session}`, name, undefined, { tooltip: `Session ${prompt.session}`, order: Date.parse(prompts[0]!.time) });
+            session ??= row("session", `s:${prompt.session}`, title ?? name, undefined, { tooltip: `Session ${prompt.session}`, order: Date.parse(prompts[0]!.time) });
             const group = row("prompt", `p:${prompt.session}:${prompt.prompt}`, name, undefined, {
                 tooltip: clip(prompt.text), origin: originOf(prompt.text), order: Date.parse(prompt.time),
             });

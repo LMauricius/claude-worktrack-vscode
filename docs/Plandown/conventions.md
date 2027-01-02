@@ -77,6 +77,8 @@ A name reads like a commit subject. It comes from the first source that has one:
 
 Naming works offline. The full prompt is in the tooltip.
 
+A session takes the name that `/resume` shows for it: the title you gave it with `/rename`, else the title Claude Code generated. Without either, it is named after its first prompt.
+
 ## [Convention] Names from plans and tasks
     done: false
 

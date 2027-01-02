@@ -35,8 +35,8 @@ export async function collect(layout: Layout, settings: Settings, store: Store):
     const blobs = blobStore(worktrees, eol);
     const sessions = (await Promise.all(files.map(f => rebuildSession(f, busy.has(path.basename(f, ".jsonl")), blobs))))
         .filter(s => inside(s.transcript.cwd) && s.prompts.some(p => p.steps.length)) // the lossy dir name only nominated it
-        .map(s => s.prompts)
-        .sort((a, b) => Date.parse(a[0]!.time) - Date.parse(b[0]!.time));
+        .map(s => ({ title: s.transcript.customTitle ?? s.transcript.aiTitle, prompts: s.prompts }))
+        .sort((a, b) => Date.parse(a.prompts[0]!.time) - Date.parse(b.prompts[0]!.time));
 
     // --- Staged marks: an index that matches its HEAD clears the marks of its own target ---
     await Promise.all([...homes.values()].map(async h => {
