@@ -85,9 +85,10 @@ async function openDiff(row: Row, preview: boolean): Promise<void> {
 
 /**
  * Install or remove the snapshot hooks (behavior: Snapshot hooks). Installing asks first, since it is the one write to
- * Claude Code's files (convention: Read-only records).
+ * Claude Code's files (convention: Read-only records). `ask` false: the user already chose to update hooks they had
+ * installed before.
  */
-async function hooks(app: App, install: boolean): Promise<void> {
+async function hooks(app: App, install: boolean, ask = true): Promise<void> {
     try {
         const script = await app.script();
         const state = await hookState(script);
@@ -98,7 +99,7 @@ async function hooks(app: App, install: boolean): Promise<void> {
             return;
         }
         if (state === "installed") { void vscode.window.showInformationMessage("The snapshot hooks are already installed."); return; }
-        const choice = await vscode.window.showInformationMessage("Install snapshot hooks in Claude Code?", {
+        const choice = !ask || await vscode.window.showInformationMessage("Install snapshot hooks in Claude Code?", {
             modal: true,
             detail: "Claude Code will take a snapshot of the session's worktree before and after every shell command, file edit and MCP call, "
                 + "so that each step shows exactly what it changed. The hooks never block or change a call.\n\n"
@@ -113,6 +114,24 @@ async function hooks(app: App, install: boolean): Promise<void> {
     } catch (e) {
         app.log(`hooks: ${e instanceof Error ? e.message : String(e)}`);
         void vscode.window.showErrorMessage(`Claude Code's settings were left unchanged: ${e instanceof SyntaxError ? "settings.json is not valid JSON." : e instanceof Error ? e.message : String(e)}`);
+    }
+}
+
+/**
+ * Offer the hooks when the extension starts (behavior: Snapshot hooks): an update when ours point at another copy of
+ * the script, else the install dialog unless it was declined for good. `memento`: global state, shared by all windows.
+ * Nothing is written without a click.
+ */
+export async function offerHooks(app: App, memento: vscode.Memento): Promise<void> {
+    const state = await hookState(await app.script());
+    if (state === "outdated") {
+        const choice = await vscode.window.showInformationMessage("Claude Worktrack's snapshot hooks point at an older copy of their script.", "Update");
+        if (choice) await hooks(app, true, false);
+    } else if (state === "absent" && !memento.get("hooksDeclined", false)) {
+        const choice = await vscode.window.showInformationMessage(
+            "Claude Worktrack can show exactly what each step changed, shell commands included, with snapshot hooks in Claude Code.", "Install…", "Don't Ask Again");
+        if (choice === "Install…") await hooks(app, true);
+        else if (choice) await memento.update("hooksDeclined", true);
     }
 }
 

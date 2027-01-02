@@ -93,6 +93,7 @@ In a prompt covered by snapshots (see [Behavior] Shell edits with snapshot hooks
 Claude Code's records miss many changes of shell commands. Hooks fill these gaps: they take a snapshot of the session's worktree before and after every call of a tool that can change files, namely shell commands, file edits and MCP tools.
 
 - **Install Snapshot Hooks** adds the hooks to Claude Code's user settings, after a dialog that says what they do and what they store. **Remove Snapshot Hooks** takes them out again. Every other setting and hook stays as it is.
+- When Claude Worktrack starts without the hooks, it offers to install them. The offer leads to the same dialog, and **Don't Ask Again** ends it for good; the command stays available. When the hooks point at an older copy of their script, it offers to update them.
 - A snapshot holds the tracked and untracked files of the worktree. Ignored files are left out.
 - Snapshots are kept per session in the repository's git directory, in a folder named `worktrack`. They create no commits, branches or refs, so git shows nothing of them.
 - A session's snapshots are deleted once its transcript no longer exists. Removing the hooks keeps them.

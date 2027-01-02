@@ -9,7 +9,7 @@ import { target } from "./pick/engine";
 import { busySessions, claudeHome, transcripts } from "./records/locate";
 import { Store } from "./state/store";
 import { samePath, within } from "./util/paths";
-import { registerCommands } from "./view/commands";
+import { offerHooks, registerCommands } from "./view/commands";
 import { BlobContent, SCHEME } from "./view/content";
 import { computeMarks, MarkDecorations } from "./view/marks";
 import { WorkTree } from "./view/tree";
@@ -126,7 +126,9 @@ export function activate(ctx: vscode.ExtensionContext): void {
     // The hooks in Claude Code's settings point at this copy, which survives updates of the extension.
     const script = placeScript(ctx.asAbsolutePath(path.join("hooks", "snapshot.sh")), ctx.globalStorageUri.fsPath);
     script.catch(e => log(`snapshot script not placed: ${e instanceof Error ? e.message : String(e)}`));
-    registerCommands(ctx, { store, window: () => window, refresh, log, script: () => script });
+    const app = { store, window: () => window, refresh, log, script: () => script };
+    registerCommands(ctx, app);
+    offerHooks(app, ctx.globalState).catch(e => log(`hook offer: ${e instanceof Error ? e.message : String(e)}`));
     refresh();
 }
 

@@ -188,8 +188,8 @@ The live prompt reads the log incrementally, like the transcript. An open call's
 - Claude Code may apply hooks that were changed outside it only after a restart or a review in its `/hooks` menu. Sessions that were running at installation keep the replay until then.
 - Sessions recorded before the installation keep the replay.
 - On Windows, the hook needs the `sh` of Git for Windows.
-- The hook takes the first `session_id` and the last `tool_use_id` of its input, which assumes that Claude Code writes the first before `tool_input` and the second after it. Its binary does not show the order. Should it differ, a key of that name inside an MCP call's input could be read; a wrong call id only leaves its prompt uncovered.
-- Subagent calls are assumed to carry their parent session's `session_id`, as the hook documentation states. Otherwise their snapshots land in another store, and every prompt with subagent calls keeps the replay.
+- The hook takes the first `session_id` and the last `tool_use_id` of its input. Claude Code 2.1.345 writes `session_id` first, then `tool_input` (and `tool_response` after a call), then `tool_use_id`, so a key of the same name inside them is never read. Should a later version change that order, a wrong call id only leaves its prompt uncovered.
+- A subagent's calls carry the parent session's `session_id`, plus `agent_id` and `agent_type`, so they share the parent's store (verified with Claude Code 2.1.345). A call that is denied gets a `pre` line and no `post` line.
 - A stale lock whose process id was taken by a new, long-running process is never broken. The session's hooks then give up, and its prompts keep the replay.
 - A common directory whose path holds a `:` splits the alternate on Unix. Snapshots then fail, and the prompts keep the replay.
 
