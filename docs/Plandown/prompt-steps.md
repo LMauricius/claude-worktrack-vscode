@@ -53,7 +53,7 @@ Follows:
 - [Convention] Never invent content
 
 ### [Behavior] Shell edits with snapshot hooks
-    done: false
+    done: true
 
 With [Behavior] Snapshot hooks installed, Claude Code takes a snapshot of the session's worktree before and after every call that can change files. A prompt whose calls all have their snapshots is **covered**, and its steps come from the snapshots instead of the recorded edits.
 
@@ -79,7 +79,7 @@ Follows:
 - [Convention] Never invent content
 
 ### [Behavior] Unrecorded changes in covered prompts
-    done: false
+    done: true
 
 In a prompt covered by snapshots (see [Behavior] Shell edits with snapshot hooks), a change made while no call was running is known as exactly as Claude's own. Typical causes are edits by hand, another session and background commands.
 
@@ -88,7 +88,7 @@ In a prompt covered by snapshots (see [Behavior] Shell edits with snapshot hooks
 - When exactly one step started commands in the background, it takes the changes made after it in every file that no later step changes. Its tooltip says so.
 
 ## [Behavior] Snapshot hooks
-    done: false
+    done: true
 
 Claude Code's records miss many changes of shell commands. Hooks fill these gaps: they take a snapshot of the session's worktree before and after every call of a tool that can change files, namely shell commands, file edits and MCP tools.
 

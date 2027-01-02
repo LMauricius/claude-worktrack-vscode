@@ -1,5 +1,5 @@
 # [Design] Prompt steps from hook snapshots
-    done: false
+    done: true
 
 How exact file states are recorded around every tool call that can change files, and how they replace the replay of recorded edits. It extends [Design] Prompt steps from recorded edits and [Design] Shell edits in steps. Everything not named here stays as those designs describe.
 
@@ -50,7 +50,7 @@ Git ignores unknown directories inside the git directory. The store creates no r
 | Blobs | Snapshot blobs are copied into `<common>/objects` before the model uses their ids. A staged blob must never live only in the store, since the store may be deleted later. The copy reads with the store as an alternate and writes without it; otherwise git would find the object in the alternate and skip the write. One `pack-objects --stdout` with the store as alternate, piped into one `unpack-objects` without it, copies any number of blobs and skips those the repository already has. |
 | Anchors | A covered prompt hands its first snapshot tree to the prompts before it. A file that no later prompt knows otherwise is anchored at its entry in that tree (absent when the tree lacks it), instead of the disk. So prompts recorded before the hooks were installed still derive their starts from an exact state. |
 | Injection | Git access of snapshots (reading trees and blobs, diffs, the blob copy) goes through `Blobs`, so that `rebuild.ts` stays free of git. |
-| Retention | The extension deletes a session's store once the session's transcript no longer exists. Removing the hooks keeps the stores. |
+| Retention | The extension deletes a session's store once the session's transcript no longer exists, which is how Claude Code ends old sessions. It checks when a window starts and then at most once a day, against the transcripts of every project folder, since a session's folder may belong to a removed worktree. A store stays while its lock exists or while it is younger than an hour. Nothing is deleted when the project folders cannot be listed or hold no transcript at all. Removing the hooks keeps the stores. |
 
 ## Flow
 
@@ -194,6 +194,13 @@ treeChanges(worktree: string, store: string, pairs: [string, string][]): Promise
 treeAnchor(worktree: string, store: string, tree: string, abs: string): Promise<{ blob: BlobId | null; text: string | null } | undefined>;
 ```
 
+### `hooks/retention.ts` (new)
+
+```ts
+/** Delete the stores whose session has no transcript in `projects` any more, by the rules in Decisions. Returns their session ids. */
+export async function pruneStores(common: string, projects: string): Promise<string[]> {}
+```
+
 ### `model/rebuild.ts`
 
 `closedPrompt` and `lastPrompt` check the prompt's coverage first. A covered prompt skips the replay, the anchors and the derived starts for every file inside the snapshotted worktree. Each changed file gets runs straight from its intervals: an interval owned by a call belongs to that call's step, a foreign one to the Unrecorded changes row after the step before it. The runs enter the existing segmentation, so a step that owns runs on both sides of another owner is handled like two steps that edit one file in turn.
@@ -211,6 +218,7 @@ The log is read incrementally, like the transcript, and a change of the log refr
 - A subagent's calls carry the parent session's `session_id`, plus `agent_id` and `agent_type`, so they share the parent's store (verified with Claude Code 2.1.345). A call that is denied gets a `pre` line and no `post` line.
 - A stale lock whose process id was taken by a new, long-running process is never broken. The session's hooks then give up, and its prompts keep the replay.
 - A common directory whose path holds a `:` splits the alternate on Unix. Snapshots then fail, and the prompts keep the replay.
+- Stores are checked against the Claude Code folder that the extension reads (`CLAUDE_CONFIG_DIR`, or `~/.claude`). A session recorded under another folder loses its store after an hour; its prompts then keep the replay.
 
 ## Edits (one thematic diff each)
 

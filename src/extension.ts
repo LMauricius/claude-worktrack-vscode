@@ -2,6 +2,7 @@ import * as path from "path";
 import * as vscode from "vscode";
 import { eolRules, git, indexMatchesHead, listWorktrees, mainBranch, readTree, type Eol } from "./git/git";
 import { placeScript } from "./hooks/install";
+import { pruneStores } from "./hooks/retention";
 import { blobStore } from "./model/blobs";
 import { rebuildSession } from "./model/rebuild";
 import { buildTimeline } from "./model/timeline";
@@ -35,7 +36,7 @@ export function activate(ctx: vscode.ExtensionContext): void {
         vscode.window.registerFileDecorationProvider(marks),
         vscode.workspace.registerTextDocumentContentProvider(SCHEME, content));
 
-    let window: string | undefined, common = "";
+    let window: string | undefined, common = "", pruned = 0;
     const log = (m: string) => out.appendLine(`[${new Date().toISOString()}] ${m}`);
 
     // --- Watchers: one per watched root, replaced when the worktree list changes ---
@@ -71,6 +72,13 @@ export function activate(ctx: vscode.ExtensionContext): void {
         common = path.resolve(me.path, (await git(me.path, ["rev-parse", "--git-common-dir"])).out.toString().trim());
         // Transcript dirs are named after the mangled cwd (see records/locate); watch only this repository's.
         const projects = path.join(claudeHome(), "projects");
+        // Stores of deleted sessions: checked at most once a day, in the background (it lists every project folder).
+        if (Date.now() - pruned > 24 * 3600 * 1000) {
+            pruned = Date.now();
+            pruneStores(common, projects)
+                .then(ids => ids.length && log(`deleted the snapshots of ${ids.length} sessions without transcripts`))
+                .catch(e => log(`snapshot cleanup failed: ${e instanceof Error ? e.message : String(e)}`));
+        }
         watch([
             ...worktrees.map(w => [w.path, "**"] as [string, string]),
             ...worktrees.flatMap(w => { const m = w.path.replace(/[^A-Za-z0-9]/g, "-"); return [[projects, `${m}/**/*.jsonl`], [projects, `${m}-*/**/*.jsonl`]] as [string, string][]; }),
