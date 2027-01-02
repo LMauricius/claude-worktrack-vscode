@@ -1,11 +1,12 @@
 import type { Entry } from "../git/git";
-import { allLeaves, byTarget, changeKey, holds, leaves, simulateAll, type Targets } from "./engine";
+import { allLeaves, byTarget, changeKey, holds, isLeaf, leaves, simulateAll, type Targets } from "./engine";
 import type { FileChange, Mark, RepoPath, Row, RowId } from "../types";
 
 /**
  * Mark = color + text (convention: Marks predict the pick). The outcome comes from the pick engine itself, against
  * the indexes of the home worktrees. Priority: editing > staged > possibly merged > outcome; "Closed" is added to the
  * text, and Staged, Possibly merged and Closed strike the name through. Free of vscode: `view/marks.ts` shows them.
+ * A group pick leaves staged and closed leaves out, and its outcome is that of the remaining leaves.
  */
 
 const EDITING: Mark = { text: "Editing", color: "worktrack.editing" };
@@ -13,6 +14,15 @@ const STAGED: Mark = { text: "Staged", color: "worktrack.staged", struck: true }
 const MERGED: Mark = { text: "Possibly merged", color: "worktrack.possiblyMerged", struck: true };
 const CLEAN: Mark = { text: "Clean", color: "worktrack.clean" };
 const CONFLICTS: Mark = { text: "Conflicts", color: "worktrack.conflict" };
+
+/**
+ * Leaves a group pick skips: closed or staged ones, as the marks of the last refresh show them. Possibly merged leaves
+ * are picked: nothing proves the index holds them, and a fold of a change it does hold stages nothing.
+ * An unclosed leaf carries the STAGED constant itself, so identity tells it apart.
+ * Why the shown marks: the pick takes what the view promised; it still folds onto fresh indexes, so a mark that went
+ * stale in between can only leave a row unstaged, never stage it wrongly.
+ */
+export const taken = (marks: Map<RowId, Mark>, isClosed: (id: RowId) => boolean) => (id: RowId): boolean => isClosed(id) || marks.get(id) === STAGED;
 
 /**
  * `trees`: HEAD tree of every worktree. A step or Local changes row is possibly merged when, for every file, its
@@ -62,8 +72,10 @@ export async function computeMarks(roots: Row[], ts: Targets, isClosed: (id: Row
         else if (ls.length && (await Promise.all(ls.map(isStaged))).every(Boolean)) m = STAGED;
         else if (ls.length && (await Promise.all(ls.map(isMerged))).every(Boolean)) m = MERGED;
         else if (ls.length) {
-            // A clean fold that would stage nothing: the indexes already hold the row's whole change.
-            const p = await simulateAll(ts, ls.flatMap(l => l.changes), false);
+            // The leaf marks are in place (children first). A group folds its unstaged leaves, as its pick does; some
+            // are unstaged, since not all are Staged. A clean fold that stages nothing: the indexes hold the change.
+            const open = isLeaf(r) ? ls : leaves(r, taken(marks, isClosed));
+            const p = await simulateAll(ts, open.flatMap(l => l.changes), false);
             m = p.outcome.kind === "conflicts" ? CONFLICTS : p.empty ? MERGED : CLEAN;
         }
         marks.set(r.id, closed ? { text: [m.text, "Closed"].filter(Boolean).join(" · "), color: m.color, closed, struck: true } : m);

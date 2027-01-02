@@ -3,8 +3,9 @@ import * as vscode from "vscode";
 import { IndexBusy } from "../git/git";
 import { hookState, installHooks, removeHooks } from "../hooks/install";
 import { allLeaves, byTarget, changeKey, commit, leaves, simulateAll, targets } from "../pick/engine";
+import { taken } from "../pick/marks";
 import type { Store } from "../state/store";
-import type { Row } from "../types";
+import type { Mark, Row, RowId } from "../types";
 import { samePath } from "../util/paths";
 import type { Layout } from "../workspace/locate";
 import { blobUri } from "./content";
@@ -18,6 +19,8 @@ export interface App {
     store: Store;
     /** The repositories and worktrees of the view, once known. */
     layout(): Layout | undefined;
+    /** The marks the view shows, from the last refresh. */
+    marks(): Map<RowId, Mark>;
     refresh(): void;
     log(message: string): void;
     /** Path of the snapshot script in global storage, once it is in place. */
@@ -43,9 +46,9 @@ function addToMessage(worktree: string, name: string): void {
 async function pick(app: App, row: Row): Promise<void> {
     const layout = app.layout();
     if (!layout) return;
-    const ls = leaves(row, app.store.isClosed);
+    const ls = leaves(row, taken(app.marks(), app.store.isClosed));
     if (!ls.length) {
-        void vscode.window.showInformationMessage(`Nothing to pick in "${row.name}": every row in it is closed.`);
+        void vscode.window.showInformationMessage(`Nothing to pick in "${row.name}": every row in it is staged or closed.`);
         return;
     }
     try {

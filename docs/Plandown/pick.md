@@ -17,6 +17,8 @@ Follows:
 
 - A session, prompt or unit of work is picked as one change.
 - Gone work and closed rows are left out of a group. Pick gone work row by row.
+- Rows marked **Staged** are left out too, so a group pick stages only the work that is still open. To stage such a row again, pick it by itself.
+- Rows marked **Possibly merged** are picked with the group, since nothing proves that the index holds them. A part that the index already holds stages nothing.
 - Commits of a home worktree are never picked, since its branch already has them.
 
 ## [Behavior] Picking across repositories
@@ -70,7 +72,7 @@ When the picked change builds on work that is not staged, a dialog lists that wo
 - A row that spans several repositories is **Staged** while every index it changed still holds its pick.
 - The mark holds only while the row shows the change that was picked. When Claude goes on editing a picked **Current**, the row loses the mark once its change grows, and it shows its outcome again.
 - The **Staged** marks of an index are removed at the moment that index becomes empty (nothing is staged any more), whether through a commit or through unstaging. Until then the marks stay, even when you unstage a part by hand.
-- A staged row can be picked again. The pick runs as on any other row, so it restores a part that was unstaged by hand.
+- A staged row can be picked again by itself. The pick runs as on any other row, so it restores a part that was unstaged by hand. A pick of its group skips it.
 
 Follows:
 - [Convention] Marks predict the pick

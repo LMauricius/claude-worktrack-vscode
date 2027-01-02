@@ -43,6 +43,7 @@ Each of the five colors (green, red, yellow, blue, purple) has exactly one meani
 - An outcome is computed exactly as the pick would run, into the same worktree. A group is judged as the one change it applies.
 - Editing has the highest priority. It spreads to the groups and the worktree above the row. Staged comes next, then Possibly merged.
 - A group is Staged when every row in it is Staged. The same holds for Possibly merged. Any other mix leaves the group with its own outcome.
+- That outcome is computed from the rows that are neither Staged nor closed, since a pick of the group leaves those out.
 - A row whose pick would stage nothing is Possibly merged too, since the index already holds its whole change. This covers a group whose rows cancel out, such as a file that was created and later deleted.
 - A gone or closed row never changes the color of its groups. It is not counted in the rule above either.
 - The text names the state and the outcome. An editing, staged or possibly merged row has no outcome to name. A closed row adds the word "Closed".

@@ -5,6 +5,7 @@ import { publishRoots, pruneLists, withdrawRoots } from "./hooks/repos";
 import { pruneStores } from "./hooks/retention";
 import { claudeHome } from "./records/locate";
 import { Store } from "./state/store";
+import type { Mark, RowId } from "./types";
 import { within } from "./util/paths";
 import { offerHooks, registerCommands } from "./view/commands";
 import { BlobContent, SCHEME } from "./view/content";
@@ -40,6 +41,7 @@ export function activate(ctx: vscode.ExtensionContext): void {
         vscode.workspace.registerTextDocumentContentProvider(SCHEME, content));
 
     let layout: Layout | undefined, commons: string[] = [], chores = 0;
+    let shown = new Map<RowId, Mark>(); // marks of the last render; a group pick skips the leaves they strike
     const log = (m: string) => out.appendLine(`[${new Date().toISOString()}] ${m}`);
     const fail = (what: string) => (e: unknown) => log(`${what}: ${e instanceof Error ? e.message : String(e)}`);
     const storage = ctx.globalStorageUri.fsPath, windowId = vscode.env.sessionId;
@@ -109,6 +111,7 @@ export function activate(ctx: vscode.ExtensionContext): void {
         content.worktrees = new Set(at.worktrees.map(w => w.path));
         tree.update(rows, m);
         marks.set(m);
+        shown = m;
         view.message = rows.length ? "" : "No unfinished work.";
     }
 
@@ -137,7 +140,7 @@ export function activate(ctx: vscode.ExtensionContext): void {
     // The hooks in Claude Code's settings point at this copy, which survives updates of the extension.
     const script = placeScript(ctx.asAbsolutePath(path.join("hooks", "snapshot.sh")), ctx.globalStorageUri.fsPath);
     script.catch(fail("snapshot script not placed"));
-    const app = { store, layout: () => layout, refresh, log, script: () => script };
+    const app = { store, layout: () => layout, marks: () => shown, refresh, log, script: () => script };
     registerCommands(ctx, app);
     offerHooks(app, ctx.globalState).catch(fail("hook offer"));
     refresh();

@@ -60,14 +60,15 @@ export function allLeaves(row: Row): string[] {
 
 /**
  * Leaves a pick of `row` applies, in fold order (a stable sort: lanes of one step keep their order). Groups leave out
- * closed rows. Commits are only listed for linked worktrees, whose branches the home worktrees lack.
+ * the leaves `skip` names (closed ones; for a pick also staged ones, see marks.taken). A leaf is
+ * always its own pick. Commits are only listed for linked worktrees, whose branches the home worktrees lack.
  */
-export function leaves(row: Row, isClosed: (id: string) => boolean): Row[] {
+export function leaves(row: Row, skip: (id: string) => boolean): Row[] {
     if (isLeaf(row)) return [row];
     const out: Row[] = [];
     const walk = (r: Row) => {
         if (isLeaf(r)) {
-            if (!isClosed(r.id)) out.push(r);
+            if (!skip(r.id)) out.push(r);
         } else r.children.forEach(walk);
     };
     walk(row);
