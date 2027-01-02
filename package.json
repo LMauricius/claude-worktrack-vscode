@@ -53,8 +53,8 @@
     "colors": [
       { "id": "worktrack.clean", "description": "Pick applies cleanly.", "defaults": { "dark": "#73c991", "light": "#388a34", "highContrast": "#73c991" } },
       { "id": "worktrack.conflict", "description": "Pick conflicts with the staged content.", "defaults": { "dark": "#f14c4c", "light": "#c72e2e", "highContrast": "#f14c4c" } },
-      { "id": "worktrack.editing", "description": "Work is still being edited.", "defaults": { "dark": "#4daafc", "light": "#0066b8", "highContrast": "#4daafc" } },
-      { "id": "worktrack.staged", "description": "A pick has put the work into the index.", "defaults": { "dark": "#e2c08d", "light": "#895503", "highContrast": "#e2c08d" } },
+      { "id": "worktrack.editing", "description": "Work is still being edited.", "defaults": { "dark": "#e2c08d", "light": "#895503", "highContrast": "#e2c08d" } },
+      { "id": "worktrack.staged", "description": "A pick has put the work into the index.", "defaults": { "dark": "#4daafc", "light": "#0066b8", "highContrast": "#4daafc" } },
       { "id": "worktrack.possiblyMerged", "description": "A commit seems to contain the work.", "defaults": { "dark": "#c586c0", "light": "#8a3f9b", "highContrast": "#c586c0" } }
     ],
     "configuration": {

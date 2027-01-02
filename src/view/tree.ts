@@ -9,8 +9,16 @@ import { rowUri } from "./marks";
  * Clicking a row only expands it; a file click previews its diff. Nothing on click writes anything.
  */
 
+/**
+ * Strike a label through. VS Code's tree API has no strikethrough, so a combining long stroke (U+0336) follows every
+ * code point (spread, so that surrogate pairs stay whole). Why: Staged, Possibly merged and Closed rows are struck
+ * through (convention: Marks predict the pick). Type-to-find no longer matches such a label; screen readers get the
+ * plain name through accessibilityInformation.
+ */
+const strike = (text: string): string => [...text].map(ch => ch + "\u0336").join("");
+
 const ICONS: Record<string, string> = {
-    commit: "git-commit", session: "comment-discussion", current: "loading~spin", local: "person",
+    commit: "git-commit", session: "comment-discussion", local: "person",
     prompt: "comment", slash: "symbol-keyword", shell: "terminal", claude: "hubot", hand: "person",
 };
 
@@ -47,9 +55,15 @@ export class WorkTree implements vscode.TreeDataProvider<Row> {
             return item;
         }
         const mark = this.marks.get(row.id);
+        if (mark?.struck) {
+            item.label = strike(row.name);
+            item.accessibilityInformation = { label: row.name };
+        }
         item.resourceUri = rowUri(row.id);
-        // Steps and prompt groups show their origin (convention: Icons show the origin); commits and groups their kind.
-        item.iconPath = new vscode.ThemeIcon(ICONS[row.kind === "step" || row.kind === "prompt" ? row.origin : row.kind] ?? "circle-outline");
+        // Editing rows (Current and every group above it) spin. Otherwise steps and prompt groups show their origin
+        // (convention: Icons show the origin); commits and groups their kind.
+        const icon = row.editing ? "loading~spin" : ICONS[row.kind === "step" || row.kind === "current" || row.kind === "prompt" ? row.origin : row.kind];
+        item.iconPath = new vscode.ThemeIcon(icon ?? "circle-outline");
         item.description = [row.description, mark?.text].filter(Boolean).join(" · ");
         const words = [];
         if (mark?.closed) words.push("closed");

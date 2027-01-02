@@ -5,12 +5,12 @@ import type { FileChange, Mark, RepoPath, Row, RowId } from "../types";
 /**
  * Mark = color + text (convention: Marks predict the pick). The outcome comes from the pick engine itself, against
  * the indexes of the home worktrees. Priority: editing > staged > possibly merged > outcome; "Closed" is added to the
- * text. Free of vscode: `view/marks.ts` shows them.
+ * text, and Staged, Possibly merged and Closed strike the name through. Free of vscode: `view/marks.ts` shows them.
  */
 
 const EDITING: Mark = { text: "Editing", color: "worktrack.editing" };
-const STAGED: Mark = { text: "Staged", color: "worktrack.staged" };
-const MERGED: Mark = { text: "Possibly merged", color: "worktrack.possiblyMerged" };
+const STAGED: Mark = { text: "Staged", color: "worktrack.staged", struck: true };
+const MERGED: Mark = { text: "Possibly merged", color: "worktrack.possiblyMerged", struck: true };
 const CLEAN: Mark = { text: "Clean", color: "worktrack.clean" };
 const CONFLICTS: Mark = { text: "Conflicts", color: "worktrack.conflict" };
 
@@ -66,7 +66,7 @@ export async function computeMarks(roots: Row[], ts: Targets, isClosed: (id: Row
             const p = await simulateAll(ts, ls.flatMap(l => l.changes), false);
             m = p.outcome.kind === "conflicts" ? CONFLICTS : p.empty ? MERGED : CLEAN;
         }
-        marks.set(r.id, closed ? { text: [m.text, "Closed"].filter(Boolean).join(" · "), color: m.color, closed } : m);
+        marks.set(r.id, closed ? { text: [m.text, "Closed"].filter(Boolean).join(" · "), color: m.color, closed, struck: true } : m);
     };
     await Promise.all(roots.map(visit));
     return marks;

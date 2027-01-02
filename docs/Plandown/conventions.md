@@ -32,13 +32,13 @@ The state of the work replaces or alters that color:
 
 | State           | Appearance                          | Meaning                                                                         |
 |-----------------|-------------------------------------|---------------------------------------------------------------------------------|
-| Editing         | Blue, whatever the outcome          | The work is still being edited.                                                 |
-| Staged          | Yellow, whatever the outcome        | A pick has put the work into the index.                                         |
-| Possibly merged | Purple, whatever the outcome        | The index or a commit seems to contain the work, but nothing proves it.         |
+| Editing         | Yellow, whatever the outcome        | The work is still being edited.                                                 |
+| Staged          | Blue, name struck through           | A pick has put the work into the index.                                         |
+| Possibly merged | Purple, name struck through         | The index or a commit seems to contain the work, but nothing proves it.         |
 | Gone            | The row's color, faded              | The work is no longer on disk.                                                  |
 | Closed          | The row's color, name struck through | You closed the row. It is visible only while closed rows are shown.             |
 
-Each of the five colors (green, red, blue, yellow, purple) has exactly one meaning. Fading and striking through combine with any of them.
+Each of the five colors (green, red, yellow, blue, purple) has exactly one meaning. Fading combines with any of them. Striking through marks work that is taken or set aside (Staged, Possibly merged and Closed), so it combines with any color as well.
 
 - An outcome is computed exactly as the pick would run, into the same worktree. A group is judged as the one change it applies.
 - Editing has the highest priority. It spreads to the groups and the worktree above the row. Staged comes next, then Possibly merged.
@@ -57,6 +57,7 @@ A row's icon tells who or what started the work:
 
 - A step was started by a typed prompt, a slash command, a shell command or Claude itself.
 - A change in progress is Claude's. Local changes were made by hand.
+- A row that is still being edited shows a spinner instead. So do the groups above it, since Editing spreads to them.
 - A commit belongs to the project, whoever made it. It always shows the commit icon.
 
 ## [Convention] Icons of rows that replaced their group

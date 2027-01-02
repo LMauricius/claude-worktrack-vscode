@@ -50,8 +50,8 @@ The mark of a row tells you what happens when you pick it: it applies cleanly, i
 | Gone work     | Work that left the disk without being committed.                                                     |
 | Current branch | The branch of a home worktree. Picks of its repository go into its index.                          |
 | Finished work | Work that is proven to be committed. It leaves the list.                                             |
-| Staged        | The mark (yellow) of work that a pick has put into the index. It stays listed.                       |
-| Possibly merged | The mark (purple) of work that a commit seems to contain, without proof. It stays listed. |
+| Staged        | The mark (blue, struck through) of work that a pick has put into the index. It stays listed.                       |
+| Possibly merged | The mark (purple, struck through) of work that a commit seems to contain, without proof. It stays listed. |
 | Row           | One line of the view.                                                                                |
 | Group         | A row that holds other rows: a session, a prompt or a unit of work.                                  |
 | Command       | Something you run on a row from its context menu, such as **Pick**, **Close**, **Reopen** or **Show**. **Pick** is also a button shown on hover. |

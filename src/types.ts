@@ -52,8 +52,11 @@ export type Outcome =
     | { kind: "clean" }
     | { kind: "conflicts"; files: string[] };
 
-/** Mark = color + text of a row (convention: Marks predict the pick). `color` is a theme color id. */
-export interface Mark { text: string; color: string | undefined; closed?: boolean }
+/**
+ * Mark = color + text of a row (convention: Marks predict the pick). `color` is a theme color id. `struck`: the name is
+ * struck through (Staged, Possibly merged, Closed).
+ */
+export interface Mark { text: string; color: string | undefined; closed?: boolean; struck?: boolean }
 
 export type RowKind = "commit" | "session" | "prompt" | "step" | "current" | "local" | "file";
 

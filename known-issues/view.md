@@ -73,3 +73,10 @@ Each entry states what goes wrong, why, and what is planned. **Accepted** marks 
 - **Symptom:** none measured yet. Every transcript write and every snapshot schedules a refresh. The refresh is debounced by 500 ms and runs at most 2 s after the first write of a burst.
 - **Cause:** a refresh took tens of milliseconds on the repositories tried so far. Very large repositories have not been measured.
 - **Fix:** measure on a large repository before changing anything.
+
+## Struck-through names are drawn with a combining character
+
+- **Scope:** rows marked Staged, Possibly merged or Closed.
+- **Symptom:** type-to-find in the tree does not match a struck-through name. The stroke may look uneven or broken in some fonts, and copying the name copies the stroke characters too.
+- **Cause:** the VS Code tree API has no strikethrough. `strike` in `src/view/tree.ts` appends U+0336 after every character of the label. Screen readers get the plain name through `accessibilityInformation`.
+- **Fix:** switch to a native strikethrough once the stable API offers one.
