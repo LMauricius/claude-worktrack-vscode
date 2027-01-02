@@ -1,6 +1,7 @@
 import * as path from "path";
 import * as vscode from "vscode";
 import { GitError } from "../git/git";
+import { hookState, installHooks, removeHooks } from "../hooks/install";
 import { allLeaves, changeKey, commit, leaves, simulate, target } from "../pick/engine";
 import type { Store } from "../state/store";
 import type { Row } from "../types";
@@ -18,6 +19,8 @@ export interface App {
     window(): string | undefined;
     refresh(): void;
     log(message: string): void;
+    /** Path of the snapshot script in global storage, once it is in place. */
+    script(): Promise<string>;
 }
 
 // --- Utilities ---
@@ -80,6 +83,39 @@ async function openDiff(row: Row, preview: boolean): Promise<void> {
     await vscode.commands.executeCommand("vscode.diff", left, right, `${path.posix.basename(c.path)} (Claude Worktrack)`, { preview });
 }
 
+/**
+ * Install or remove the snapshot hooks (behavior: Snapshot hooks). Installing asks first, since it is the one write to
+ * Claude Code's files (convention: Read-only records).
+ */
+async function hooks(app: App, install: boolean): Promise<void> {
+    try {
+        const script = await app.script();
+        const state = await hookState(script);
+        if (!install) {
+            if (state === "absent") { void vscode.window.showInformationMessage("Claude Code's settings hold no snapshot hooks."); return; }
+            await removeHooks();
+            void vscode.window.showInformationMessage("The snapshot hooks were removed. The snapshots taken so far are kept until their sessions are deleted.");
+            return;
+        }
+        if (state === "installed") { void vscode.window.showInformationMessage("The snapshot hooks are already installed."); return; }
+        const choice = await vscode.window.showInformationMessage("Install snapshot hooks in Claude Code?", {
+            modal: true,
+            detail: "Claude Code will take a snapshot of the session's worktree before and after every shell command, file edit and MCP call, "
+                + "so that each step shows exactly what it changed. The hooks never block or change a call.\n\n"
+                + "The snapshots hold tracked and untracked files (not ignored ones). They are kept in the repository's git directory, "
+                + "in the folder \"worktrack\", and deleted once their session is gone. They create no commits, branches or refs.\n\n"
+                + "The hooks are added to Claude Code's user settings; every other setting stays. Running sessions use them after a restart, "
+                + "or after a review in Claude Code's /hooks menu.",
+        }, state === "outdated" ? "Update" : "Install");
+        if (!choice) return;
+        await installHooks(script);
+        void vscode.window.showInformationMessage("The snapshot hooks are installed. Restart running Claude Code sessions to use them.");
+    } catch (e) {
+        app.log(`hooks: ${e instanceof Error ? e.message : String(e)}`);
+        void vscode.window.showErrorMessage(`Claude Code's settings were left unchanged: ${e instanceof SyntaxError ? "settings.json is not valid JSON." : e instanceof Error ? e.message : String(e)}`);
+    }
+}
+
 export function registerCommands(ctx: vscode.ExtensionContext, app: App): void {
     const showClosed = async (on: boolean) => {
         await app.store.setShowClosed(on);
@@ -99,6 +135,8 @@ export function registerCommands(ctx: vscode.ExtensionContext, app: App): void {
         "worktrack.openFile": (row: Row) => vscode.window.showTextDocument(vscode.Uri.file(path.join(row.worktree, row.changes[0]!.path)))
             .then(undefined, () => vscode.window.showInformationMessage("The file does not exist on disk.")),
         "worktrack.refresh": () => app.refresh(),
+        "worktrack.installHooks": () => hooks(app, true),
+        "worktrack.removeHooks": () => hooks(app, false),
     };
     for (const [id, fn] of Object.entries(commands)) ctx.subscriptions.push(vscode.commands.registerCommand(id, fn));
 }

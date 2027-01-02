@@ -22,7 +22,9 @@
       { "command": "worktrack.hideClosed", "title": "Hide Closed", "category": "Worktrack" },
       { "command": "worktrack.openDiff", "title": "Open Diff", "category": "Worktrack" },
       { "command": "worktrack.openFile", "title": "Open File", "category": "Worktrack" },
-      { "command": "worktrack.refresh", "title": "Refresh", "category": "Worktrack", "icon": "$(refresh)" }
+      { "command": "worktrack.refresh", "title": "Refresh", "category": "Worktrack", "icon": "$(refresh)" },
+      { "command": "worktrack.installHooks", "title": "Install Snapshot Hooks", "category": "Worktrack" },
+      { "command": "worktrack.removeHooks", "title": "Remove Snapshot Hooks", "category": "Worktrack" }
     ],
     "menus": {
       "view/title": [

@@ -1,6 +1,7 @@
 import * as path from "path";
 import * as vscode from "vscode";
 import { eolRules, git, indexMatchesHead, listWorktrees, mainBranch, readTree, type Eol } from "./git/git";
+import { placeScript } from "./hooks/install";
 import { blobStore } from "./model/blobs";
 import { rebuildSession } from "./model/rebuild";
 import { buildTimeline } from "./model/timeline";
@@ -122,7 +123,10 @@ export function activate(ctx: vscode.ExtensionContext): void {
     ctx.subscriptions.push({ dispose: () => clearTimeout(timer) },
         vscode.workspace.onDidChangeConfiguration(e => { if (e.affectsConfiguration("worktrack")) schedule(); }));
 
-    registerCommands(ctx, { store, window: () => window, refresh, log });
+    // The hooks in Claude Code's settings point at this copy, which survives updates of the extension.
+    const script = placeScript(ctx.asAbsolutePath(path.join("hooks", "snapshot.sh")), ctx.globalStorageUri.fsPath);
+    script.catch(e => log(`snapshot script not placed: ${e instanceof Error ? e.message : String(e)}`));
+    registerCommands(ctx, { store, window: () => window, refresh, log, script: () => script });
     refresh();
 }
 

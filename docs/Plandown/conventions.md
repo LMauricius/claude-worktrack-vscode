@@ -98,6 +98,8 @@ When the records are incomplete, show a coarser result: merged steps, or the rec
 
 Claude Code's files are only read.
 
+There is one exception. **Install Snapshot Hooks** adds hook entries to Claude Code's user settings, and **Remove Snapshot Hooks** takes them out again, as [Behavior] Snapshot hooks describes. Both change nothing else in the settings, and they only run when you choose them.
+
 # [Convention] Quiet view
     done: true
 

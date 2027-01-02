@@ -1,6 +1,7 @@
 import { promises as fs } from "fs";
 import * as path from "path";
 import { backupPath } from "./locate";
+import { HOOKED } from "./snapshots";
 
 /**
  * Transcript scanner. Read-only.
@@ -46,12 +47,20 @@ export interface Transcript {
     unknowns: number[];
     /** Byte ranges [start, end) of Claude's text lines (narrations). Each content block is written as its own line. */
     narrations: number[];
+    /**
+     * Calls that the snapshot hooks cover (records/snapshots HOOKED), in transcript order: the offset of the tool_use
+     * line gives the call's step key, its time places a subagent's call in its prompt.
+     */
+    hooked: HookedCall[];
     /** Time of the first user line: a subagent's edits cannot be older. */
     started: string | undefined;
     /** Bytes consumed; the scan resumes here. */
     offset: number;
     mtime: number;
 }
+
+/** A call that the snapshot hooks cover. */
+export interface HookedCall { call: string; offset: number; time: string }
 
 // --- Scan ---
 
@@ -66,6 +75,8 @@ const USER = Buffer.from('"type":"user"');
 // Both must match: request blobs (`"type":"api-request-blob"`) repeat the text blocks of assistant messages.
 const TEXT_BLOCK = Buffer.from('"role":"assistant","content":[{"type":"text"');
 const ASSISTANT = Buffer.from('"type":"assistant","uuid"');
+// A call's line. Its id and name follow at once; request blobs repeat it, so ASSISTANT must match too.
+const TOOL_USE = Buffer.from('"role":"assistant","content":[{"type":"tool_use","id":"');
 
 const scans = new Map<string, Transcript>();
 const CHUNK = 4 << 20;
@@ -79,7 +90,7 @@ export async function scanTranscript(file: string): Promise<Transcript> {
     const session = path.basename(file, ".jsonl");
     let t = scans.get(file);
     const { size, mtimeMs } = await fs.stat(file);
-    if (!t || size < t.offset) t = { file, session, cwd: undefined, checkpoints: [], prompts: new Map(), edits: [], unknowns: [], narrations: [], started: undefined, offset: 0, mtime: 0 };
+    if (!t || size < t.offset) t = { file, session, cwd: undefined, checkpoints: [], prompts: new Map(), edits: [], unknowns: [], narrations: [], hooked: [], started: undefined, offset: 0, mtime: 0 };
     t.mtime = mtimeMs;
     if (size > t.offset) {
         const h = await fs.open(file, "r");
@@ -114,6 +125,8 @@ function scanLines(t: Transcript, buf: Buffer, base: number): number {
             if (line.includes(BACKGROUND) || (bash && line.includes(UNAVAILABLE))) t.unknowns.push(base + start, base + nl);
         } else if (line.includes(TEXT_BLOCK) && line.includes(ASSISTANT)) {
             t.narrations.push(base + start, base + nl);
+        } else if (line.includes(TOOL_USE) && line.includes(ASSISTANT)) {
+            hooked(t, line, base + start);
         } else if (line.includes(SNAPSHOT)) {
             snapshot(t, line, base + start);
         } else if (line.includes(USER)) {
@@ -150,6 +163,20 @@ function snapshot(t: Transcript, line: Buffer, offset: number): void {
         if (backup === undefined) continue; // unsafe name: drop the file rather than guess
         cp.files.set(abs, { backup, time: isoTime(v?.backupTime) ?? isoTime(s.timestamp) ?? cp.time });
     }
+}
+
+/**
+ * Call line: keeps a hooked call's id, offset and time. Found by byte search, never parsed: the line also holds the
+ * call's input, as long as the file a Write creates (pitfalls). The top-level time follows the message's uuid, after
+ * the message; the last match is taken, since an MCP input may hold the same keys as structure.
+ */
+function hooked(t: Transcript, line: Buffer, offset: number): void {
+    const at = line.indexOf(TOOL_USE) + TOOL_USE.length;
+    const head = /^([A-Za-z0-9_-]+)","name":"([^"]+)"/.exec(line.subarray(at, at + 400).toString("latin1"));
+    if (!head || !HOOKED.test(head[2]!)) return;
+    const tail = line.subarray(line.lastIndexOf(ASSISTANT)).subarray(0, 200).toString("latin1");
+    const time = isoTime(/^"type":"assistant","uuid":"[^"]*","timestamp":"([^"]+)"/.exec(tail)?.[1]);
+    if (time) t.hooked.push({ call: head[1]!, offset, time }); // a call without a time cannot be placed in a prompt
 }
 
 /** User message line: keeps the session cwd, its first time and the prompt text by message uuid. */
@@ -192,7 +219,13 @@ export interface RecordedEdit {
  * A result whose file changes went unrecorded: when it happened and where it sits.
  * Why: the single candidate rule needs the step during which the command ran, not its payload.
  */
-export interface UnknownAction { call: string; time: string; offset: number }
+export interface UnknownAction {
+    call: string;
+    time: string;
+    offset: number;
+    /** The command ran in the background (rather than recording no diff): a candidate in prompts covered by snapshots too. */
+    background: boolean;
+}
 
 /** tool_use_id of a result line's call, or undefined. */
 function callOf(d: any): string | undefined {
@@ -257,7 +290,7 @@ export async function readUnknowns(file: string, ranges: number[]): Promise<Unkn
     const out: UnknownAction[] = [];
     await readRanges(file, ranges, (d, offset) => {
         const call = callOf(d), time = isoTime(d.timestamp);
-        if (call && time) out.push({ call, time, offset });
+        if (call && time) out.push({ call, time, offset, background: typeof d?.toolUseResult?.backgroundTaskId === "string" });
     });
     return out;
 }
